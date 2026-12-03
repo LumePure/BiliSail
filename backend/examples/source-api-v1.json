@@ -1,0 +1,44 @@
+{
+  "capabilities": {
+    "sourceVersion": "demo-1",
+    "candidateTypes": ["video"],
+    "eventTypes": ["search", "watch.completed"],
+    "taskTypes": ["search"],
+    "operations": ["candidate.ingest", "event.ingest", "task.claim"]
+  },
+  "account": { "platformAccountId": "9007199254740993", "displayName": "Demo reader" },
+  "candidates": {
+    "idempotencyKey": "catalog-page-1",
+    "items": [
+      {
+        "platformItemId": "item:42",
+        "kind": "video",
+        "visibility": "public",
+        "url": "https://example.test/videos/42",
+        "title": "Sound and light",
+        "publishedAtMs": 1796256000000,
+        "metadata": { "durationMs": 180000 }
+      }
+    ]
+  },
+  "events": {
+    "idempotencyKey": "reader-events-1",
+    "items": [
+      {
+        "platformEventId": "event-42",
+        "candidateId": "demo:item:42",
+        "eventType": "watch.completed",
+        "occurredAtMs": 1796256180000,
+        "metadata": { "watchedMs": 180000 }
+      }
+    ]
+  },
+  "task": {
+    "idempotencyKey": "search-light-1",
+    "taskType": "search",
+    "payload": { "query": "sound and light", "limit": 10 },
+    "maxAttempts": 2
+  },
+  "claim": { "leaseDurationMs": 1000 },
+  "outcome": { "resultId": "final", "status": "succeeded", "payload": { "found": 1 } }
+}
