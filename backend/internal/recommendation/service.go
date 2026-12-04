@@ -1,0 +1,435 @@
+package recommendation
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/CKopoer/BiliSail/backend/internal/profile"
+	"github.com/CKopoer/BiliSail/backend/sourceapi"
+)
+
+const (
+	maxPage                 = 100
+	maxAccounts             = 8
+	maxRun                  = 200
+	maxCandidatesPerAccount = 2000
+	modelBudget             = 8 * time.Second
+)
+
+var sourcePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+var accountPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$`)
+var requestKeyPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$`)
+
+type Service struct {
+	sources   Sources
+	store     Store
+	now       func() time.Time
+	features  Features
+	providers Providers
+}
+
+func New(sources Sources, store Store, o Options) *Service {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.Features.DirectorMode == "" {
+		o.Features.DirectorMode = "off"
+	}
+	if o.Features.DirectorStrategy == "" {
+		o.Features.DirectorStrategy = "agent_jev"
+	}
+	return &Service{sources: sources, store: store, now: o.Now, features: o.Features, providers: o.Providers}
+}
+
+func (s *Service) Features() Features { return s.features }
+
+func bad(code, message string) error      { return sourceapi.Error(http.StatusBadRequest, code, message) }
+func conflict(code, message string) error { return sourceapi.Error(http.StatusConflict, code, message) }
+func unavailable(name string) error {
+	return sourceapi.Error(http.StatusServiceUnavailable, "provider_unavailable", name+" is enabled but no provider was configured")
+}
+func failed(name string) error {
+	return sourceapi.Error(http.StatusBadGateway, "provider_failed", name+" did not complete")
+}
+func invalidProvider(name string) error {
+	return sourceapi.Error(http.StatusBadGateway, "invalid_provider_result", name+" returned an invalid result")
+}
+func randomID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+func validLimit(n int) bool { return n > 0 && n <= maxPage }
+func (s *Service) authorize(ctx context.Context, p sourceapi.Principal, scope profile.Scope) error {
+	if p.ID == "" || p.ID != scope.Principal {
+		return sourceapi.Error(403, "account_scope_denied", "account is not owned by this principal")
+	}
+	if !sourcePattern.MatchString(scope.Source) || !accountPattern.MatchString(scope.Account) {
+		return bad("invalid_scope", "source or account ID is invalid")
+	}
+	if !p.AllowsSource(scope.Source) {
+		return sourceapi.Error(403, "source_scope_denied", "source is not authorized")
+	}
+	_, err := s.sources.GetAccount(ctx, scope.Principal, scope.Source, scope.Account)
+	return err
+}
+func (s *Service) prepare(ctx context.Context, p sourceapi.Principal, scope profile.Scope) error {
+	if err := s.authorize(ctx, p, scope); err != nil {
+		return err
+	}
+	return s.syncEvents(ctx, scope)
+}
+func scopesFor(s profile.Scope, accounts []Account) ([]profile.Scope, error) {
+	if len(accounts) > maxAccounts {
+		return nil, bad("invalid_accounts", "at most eight accounts per run")
+	}
+	scopes := []profile.Scope{s}
+	used := map[string]bool{s.Source: true}
+	for _, a := range accounts {
+		if a.Source == s.Source && a.Account == s.Account {
+			continue
+		}
+		if used[a.Source] {
+			return nil, bad("invalid_accounts", "select at most one account per source")
+		}
+		used[a.Source] = true
+		scopes = append(scopes, profile.Scope{Principal: s.Principal, Source: a.Source, Account: a.Account})
+	}
+	if len(scopes) > maxAccounts {
+		return nil, bad("invalid_accounts", "at most eight accounts per run")
+	}
+	return scopes, nil
+}
+func (s *Service) prepareScopes(ctx context.Context, p sourceapi.Principal, scopes []profile.Scope) error {
+	for _, scope := range scopes {
+		if err := s.authorize(ctx, p, scope); err != nil {
+			return err
+		}
+	}
+	for _, scope := range scopes {
+		if err := s.syncEvents(ctx, scope); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func (s *Service) snapshots(ctx context.Context, tx Tx, scopes []profile.Scope, exceptRun string, now int64) (map[Account]accountSnapshot, error) {
+	result := make(map[Account]accountSnapshot, len(scopes))
+	for _, scope := range scopes {
+		snap, err := readSnapshot(ctx, tx, scope, now)
+		if err != nil {
+			return nil, err
+		}
+		recent, err := tx.RecentImpressions(ctx, scope, exceptRun, now-7*profile.DayMs)
+		if err != nil {
+			return nil, err
+		}
+		for id := range recent {
+			snap.seen[id] = true
+		}
+		result[Account{Source: scope.Source, Account: scope.Account}] = snap
+	}
+	return result, nil
+}
+
+func (s *Service) Start(ctx context.Context, p sourceapi.Principal, scope profile.Scope, input StartInput) (Run, error) {
+	if input.IdempotencyKey != "" && !requestKeyPattern.MatchString(input.IdempotencyKey) {
+		return Run{}, bad("invalid_idempotency_key", "use a 1 to 128 character request key")
+	}
+	if input.Mode == "" {
+		input.Mode = "ranked"
+	}
+	if input.Mode != "ranked" && input.Mode != "surprise" {
+		return Run{}, bad("invalid_mode", "use ranked or surprise")
+	}
+	scopes, err := scopesFor(scope, input.Accounts)
+	if err != nil {
+		return Run{}, err
+	}
+	accounts := make([]Account, 0, len(scopes))
+	for _, sc := range scopes {
+		if err := s.authorize(ctx, p, sc); err != nil {
+			return Run{}, err
+		}
+		accounts = append(accounts, Account{Source: sc.Source, Account: sc.Account})
+	}
+	var replay Run
+	lookup := func(tx Tx) error {
+		existing, found, err := tx.RunForRequest(ctx, scope, input.IdempotencyKey)
+		if err != nil || !found {
+			return err
+		}
+		if existing.Mode != input.Mode || !slices.Equal(existing.Accounts, accounts) {
+			return conflict("idempotency_conflict", "this request key was used with different accounts or mode")
+		}
+		existing.Replayed = true
+		replay = existing
+		return nil
+	}
+	if input.IdempotencyKey != "" {
+		if err := s.store.LearningTx(ctx, lookup); err != nil || replay.Replayed {
+			return replay, err
+		}
+	}
+	if err := s.checkProviders(); err != nil {
+		return Run{}, err
+	}
+	for _, sc := range scopes {
+		if err := s.syncEvents(ctx, sc); err != nil {
+			return Run{}, err
+		}
+	}
+	id, err := randomID()
+	if err != nil {
+		return Run{}, err
+	}
+	now := s.now().UnixMilli()
+	run := Run{ID: id, Accounts: accounts, Mode: input.Mode, CreatedAtMs: now, DirectorMode: s.features.DirectorMode, DirectorStrategy: s.features.DirectorStrategy}
+	var entries []Entry
+	var snapshots map[Account]accountSnapshot
+	err = s.store.LearningTx(ctx, func(tx Tx) error {
+		var err error
+		snapshots, err = s.snapshots(ctx, tx, scopes, "", now)
+		return err
+	})
+	if err != nil {
+		return Run{}, err
+	}
+	for _, sc := range scopes {
+		acc := Account{Source: sc.Source, Account: sc.Account}
+		err := s.scanCandidates(ctx, sc, func(candidate sourceapi.Candidate) {
+			if e, ok := score(candidate, acc, snapshots[acc], now); ok && (input.Mode != "surprise" || surpriseEligible(e, snapshots[acc])) {
+				entries = append(entries, e)
+			}
+		})
+		if err != nil {
+			return Run{}, err
+		}
+	}
+	entries, err = s.rank(ctx, scope, entries, snapshots, input.Mode, &run)
+	if err != nil {
+		return Run{}, err
+	}
+	run.Count = len(entries)
+	if err := s.store.LearningTx(ctx, func(tx Tx) error {
+		if err := lookup(tx); err != nil || replay.Replayed {
+			return err
+		}
+		return tx.InsertRun(ctx, scope, input.IdempotencyKey, run, entries)
+	}); err != nil {
+		return Run{}, err
+	}
+	if replay.Replayed {
+		return replay, nil
+	}
+	return run, nil
+}
+
+func (s *Service) scanCandidates(ctx context.Context, scope profile.Scope, visit func(sourceapi.Candidate)) error {
+	after := ""
+	for remaining := maxCandidatesPerAccount; remaining > 0; {
+		page, err := s.sources.ListCandidates(ctx, scope.Principal, scope.Source, scope.Account, after, min(remaining, maxPage))
+		if err != nil {
+			return err
+		}
+		for _, candidate := range page.Items {
+			visit(candidate)
+		}
+		remaining -= len(page.Items)
+		if page.NextCursor == "" {
+			return nil
+		}
+		if page.NextCursor <= after || len(page.Items) == 0 {
+			return sourceapi.Error(502, "source_cursor_stalled", "candidate cursor did not advance")
+		}
+		after = page.NextCursor
+	}
+	return nil
+}
+
+func (s *Service) ownedRun(ctx context.Context, p sourceapi.Principal, scope profile.Scope, id string) (Run, error) {
+	if err := s.authorize(ctx, p, scope); err != nil {
+		return Run{}, err
+	}
+	var run Run
+	err := s.store.LearningTx(ctx, func(tx Tx) error {
+		var err error
+		run, err = tx.RecommendationRun(ctx, scope, id)
+		return err
+	})
+	if err != nil {
+		return Run{}, err
+	}
+	for _, a := range run.Accounts {
+		if !p.AllowsSource(a.Source) {
+			return Run{}, sourceapi.Error(403, "source_scope_denied", "a source in this run is no longer authorized")
+		}
+	}
+	return run, nil
+}
+
+func (s *Service) Page(ctx context.Context, p sourceapi.Principal, scope profile.Scope, id, cursor string, limit int) (Page, error) {
+	if !validLimit(limit) {
+		return Page{}, bad("invalid_page", "limit must be 1 to 100")
+	}
+	after := 0
+	if cursor != "" {
+		run, key, ok := strings.Cut(cursor, ".")
+		rank, err := strconv.Atoi(key)
+		if !ok || err != nil || run != id || rank < 1 || rank > maxRun || strconv.Itoa(rank) != key {
+			return Page{}, bad("invalid_cursor", "cursor does not belong to this run")
+		}
+		after = rank
+	}
+	run, err := s.ownedRun(ctx, p, scope, id)
+	if err != nil {
+		return Page{}, err
+	}
+	if after > run.Count {
+		return Page{}, bad("invalid_cursor", "cursor position is outside the run")
+	}
+	scopes, err := scopesFor(scope, run.Accounts)
+	if err != nil {
+		return Page{}, err
+	}
+	if err := s.prepareScopes(ctx, p, scopes); err != nil {
+		return Page{}, err
+	}
+	page := Page{Items: []Entry{}}
+	var entries []Entry
+	var snapshots map[Account]accountSnapshot
+	now := s.now().UnixMilli()
+	err = s.store.LearningTx(ctx, func(tx Tx) error {
+		var err error
+		snapshots, err = s.snapshots(ctx, tx, scopes, id, now)
+		if err != nil {
+			return err
+		}
+		entries, err = tx.Entries(ctx, scope, id, after, maxRun)
+		return err
+	})
+	if err != nil {
+		return Page{}, err
+	}
+	for _, entry := range entries {
+		snap := snapshots[entry.Account]
+		candidate, err := s.sources.SourceCandidate(ctx, profile.Scope{Principal: scope.Principal, Source: entry.Account.Source, Account: entry.Account.Account}, entry.Candidate.CandidateID)
+		if e, ok := sourceapi.AsAPIError(err); ok && e.Code == "candidate_not_found" {
+			continue
+		}
+		if err != nil {
+			return Page{}, err
+		}
+		if blocked(candidate, metadata(candidate.Metadata), snap, now) ||
+			blocked(entry.Candidate, metadata(entry.Candidate.Metadata), snap, now) {
+			continue
+		}
+		if len(page.Items) == limit {
+			page.NextCursor = id + "." + strconv.Itoa(page.Items[limit-1].Rank)
+			break
+		}
+		page.Items = append(page.Items, entry)
+	}
+	return page, nil
+}
+
+func (s *Service) History(ctx context.Context, p sourceapi.Principal, scope profile.Scope, id string, after, limit int) ([]Entry, error) {
+	if after < 0 || !validLimit(limit) {
+		return nil, bad("invalid_page", "invalid history page")
+	}
+	if _, err := s.ownedRun(ctx, p, scope, id); err != nil {
+		return nil, err
+	}
+	var entries []Entry
+	err := s.store.LearningTx(ctx, func(tx Tx) error {
+		var err error
+		entries, err = tx.Entries(ctx, scope, id, after, limit)
+		return err
+	})
+	return entries, err
+}
+func (s *Service) Runs(ctx context.Context, p sourceapi.Principal, scope profile.Scope, before string, limit int) ([]Run, error) {
+	if !validLimit(limit) {
+		return nil, bad("invalid_page", "limit must be 1 to 100")
+	}
+	if err := s.authorize(ctx, p, scope); err != nil {
+		return nil, err
+	}
+	result := make([]Run, 0, limit)
+	err := s.store.LearningTx(ctx, func(tx Tx) error {
+		for len(result) < limit {
+			batch, err := tx.RecommendationRuns(ctx, scope, before, maxPage)
+			if err != nil {
+				return err
+			}
+			for _, run := range batch {
+				if slices.ContainsFunc(run.Accounts, func(a Account) bool { return !p.AllowsSource(a.Source) }) {
+					continue
+				}
+				result = append(result, run)
+				if len(result) == limit {
+					return nil
+				}
+			}
+			if len(batch) < maxPage {
+				return nil
+			}
+			before = batch[len(batch)-1].ID
+		}
+		return nil
+	})
+	return result, err
+}
+func (s *Service) Impress(ctx context.Context, p sourceapi.Principal, scope profile.Scope, id string, ranks []int) error {
+	if len(ranks) == 0 || len(ranks) > maxPage {
+		return bad("invalid_impressions", "supply one to 100 ranks")
+	}
+	run, err := s.ownedRun(ctx, p, scope, id)
+	if err != nil {
+		return err
+	}
+	now := s.now().UnixMilli()
+	return s.store.LearningTx(ctx, func(tx Tx) error {
+		for _, rank := range ranks {
+			if rank < 1 || rank > run.Count {
+				return sourceapi.Error(404, "entry_not_found", "recommendation rank was not found")
+			}
+			if err := tx.Impress(ctx, scope, id, rank, now); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+func (s *Service) Feedback(ctx context.Context, p sourceapi.Principal, scope profile.Scope, id string, rank int, kind string) error {
+	if !slices.Contains([]string{"", "click", "like", "dislike", "hide"}, kind) {
+		return bad("invalid_feedback", "unknown feedback kind")
+	}
+	run, err := s.ownedRun(ctx, p, scope, id)
+	if err != nil {
+		return err
+	}
+	if rank < 1 || rank > run.Count {
+		return sourceapi.Error(404, "entry_not_found", "recommendation rank was not found")
+	}
+	return s.store.LearningTx(ctx, func(tx Tx) error {
+		entries, err := tx.Entries(ctx, scope, id, rank-1, 1)
+		if err != nil {
+			return err
+		}
+		if len(entries) != 1 || entries[0].Rank != rank {
+			return sourceapi.Error(404, "entry_not_found", "recommendation rank was not found")
+		}
+		e := entries[0]
+		return tx.RecordFeedback(ctx, scope, id, rank, profile.Evidence{Kind: kind, CandidateID: e.Candidate.CandidateID, Topics: metadata(e.Candidate.Metadata).topics(), AtMs: s.now().UnixMilli()})
+	})
+}

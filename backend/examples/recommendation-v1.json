@@ -1,0 +1,24 @@
+{
+  "rankedRun": {
+    "mode": "ranked",
+    "idempotencyKey": "feed-2026-12-04-01",
+    "accounts": []
+  },
+  "surpriseRun": {
+    "mode": "surprise",
+    "idempotencyKey": "surprise-2026-12-04-01"
+  },
+  "impressions": { "ranks": [1] },
+  "feedback": { "kind": "dislike" },
+  "editProfile": {
+    "core": { "traits": ["动手实践"] },
+    "values": { "principles": ["重视可修复性"] },
+    "roles": { "currentPhase": "学习木工" },
+    "surface": { "cognitiveStyle": ["图解"] },
+    "preferences": { "preferredDuration": "short", "exploration": 0.6 }
+  },
+  "correction": { "topic": "剧透", "polarity": "avoid" },
+  "probe": { "topic": "手工工具", "kind": "interest" },
+  "probeAction": { "action": "defer" },
+  "rebuild": {}
+}
