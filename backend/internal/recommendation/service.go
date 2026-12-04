@@ -16,11 +16,12 @@ import (
 )
 
 const (
-	maxPage                 = 100
-	maxAccounts             = 8
-	maxRun                  = 200
-	maxCandidatesPerAccount = 2000
-	modelBudget             = 8 * time.Second
+	maxPage                   = 100
+	maxAccounts               = 8
+	maxRun                    = 200
+	maxCandidatesPerAccount   = 2000
+	maxCandidateSnapshotBytes = 16 * 1024 * 1024
+	modelBudget               = 8 * time.Second
 )
 
 var sourcePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
@@ -204,12 +205,21 @@ func (s *Service) Start(ctx context.Context, p sourceapi.Principal, scope profil
 	if err != nil {
 		return Run{}, err
 	}
+	remainingBytes := maxCandidateSnapshotBytes
 	for _, sc := range scopes {
 		acc := Account{Source: sc.Source, Account: sc.Account}
-		err := s.scanCandidates(ctx, sc, func(candidate sourceapi.Candidate) {
-			if e, ok := score(candidate, acc, snapshots[acc], now); ok && (input.Mode != "surprise" || surpriseEligible(e, snapshots[acc])) {
-				entries = append(entries, e)
+		err := s.scanCandidates(ctx, sc, func(candidate sourceapi.Candidate) error {
+			e, ok := score(candidate, acc, snapshots[acc], now)
+			if !ok || (input.Mode == "surprise" && !surpriseEligible(e, snapshots[acc])) {
+				return nil
 			}
+			size := candidatePayloadBytes(candidate)
+			if size > remainingBytes {
+				return sourceapi.Error(http.StatusRequestEntityTooLarge, "candidate_snapshot_too_large", "eligible candidate data exceeds 16 MiB")
+			}
+			remainingBytes -= size
+			entries = append(entries, e)
+			return nil
 		})
 		if err != nil {
 			return Run{}, err
@@ -234,7 +244,13 @@ func (s *Service) Start(ctx context.Context, p sourceapi.Principal, scope profil
 	return run, nil
 }
 
-func (s *Service) scanCandidates(ctx context.Context, scope profile.Scope, visit func(sourceapi.Candidate)) error {
+// Fixed-size candidate fields and per-entry overhead are bounded by the scan count.
+func candidatePayloadBytes(c sourceapi.Candidate) int {
+	return len(c.CandidateID) + len(c.PlatformItemID) + len(c.Kind) + len(c.Visibility) +
+		len(c.URL) + len(c.Title) + len(c.Description) + len(c.Metadata)
+}
+
+func (s *Service) scanCandidates(ctx context.Context, scope profile.Scope, visit func(sourceapi.Candidate) error) error {
 	after := ""
 	for remaining := maxCandidatesPerAccount; remaining > 0; {
 		page, err := s.sources.ListCandidates(ctx, scope.Principal, scope.Source, scope.Account, after, min(remaining, maxPage))
@@ -242,7 +258,9 @@ func (s *Service) scanCandidates(ctx context.Context, scope profile.Scope, visit
 			return err
 		}
 		for _, candidate := range page.Items {
-			visit(candidate)
+			if err := visit(candidate); err != nil {
+				return err
+			}
 		}
 		remaining -= len(page.Items)
 		if page.NextCursor == "" {

@@ -20,7 +20,14 @@ type Probe struct {
 }
 
 func NewProbe(id, topic, kind string, now int64) Probe {
-	return Probe{ID: id, Topic: topic, Kind: kind, Status: "active", CreatedAtMs: now, UntilMs: now + 3*DayMs, ObservationStartMs: now}
+	return Probe{ID: id, Topic: topic, Kind: kind, Status: "active", CreatedAtMs: now, UntilMs: now + probeTTL(kind), ObservationStartMs: now}
+}
+
+func probeTTL(kind string) int64 {
+	if kind == "interest" {
+		return 14 * DayMs
+	}
+	return 3 * DayMs
 }
 
 // Observe never turns a behavioral hypothesis into a manual verdict. A
@@ -35,7 +42,7 @@ func (p Probe) Observe(facts []Evidence, now int64) Probe {
 	}
 	start, end := p.ObservationStartMs, p.UntilMs
 	if p.Status == "deferred" {
-		start, end = p.UntilMs, p.UntilMs+3*DayMs
+		start, end = p.UntilMs, p.UntilMs+probeTTL(p.Kind)
 	}
 	ids := make([]string, 0, 3)
 	current.EvidenceIDs = nil
@@ -66,7 +73,7 @@ func (p Probe) Observe(facts []Evidence, now int64) Probe {
 func (p Probe) At(now int64) Probe {
 	if p.Status == "deferred" && now >= p.UntilMs {
 		p.Status = "active"
-		p.UntilMs += 3 * DayMs
+		p.UntilMs += probeTTL(p.Kind)
 	}
 	if p.Status == "active" && now >= p.UntilMs {
 		p.Status = "expired"
@@ -96,7 +103,7 @@ func (p Probe) Act(action string, now int64) (Probe, error) {
 			p.Status, p.UntilMs = "expired", now+30*DayMs
 		}
 	case action == "restore" && (p.Status == "expired" || p.Status == "rejected" || p.Status == "deferred"):
-		p.Status, p.UntilMs, p.Defers = "active", now+3*DayMs, 0
+		p.Status, p.UntilMs = "active", now+probeTTL(p.Kind)
 		p.ObservationStartMs = now
 		p.EvidenceIDs = nil
 	default:

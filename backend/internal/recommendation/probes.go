@@ -15,7 +15,10 @@ func (s *Service) GenerateProbes(ctx context.Context, p sourceapi.Principal, sco
 		return profile.View{}, err
 	}
 	var pool []sourceapi.Candidate
-	err := s.scanCandidates(ctx, scope, func(item sourceapi.Candidate) { pool = append(pool, item) })
+	err := s.scanCandidates(ctx, scope, func(item sourceapi.Candidate) error {
+		pool = append(pool, item)
+		return nil
+	})
 	if err != nil {
 		return profile.View{}, err
 	}
