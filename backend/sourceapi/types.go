@@ -25,6 +25,9 @@ const (
 type Principal struct {
 	ID             string
 	AllowedSources []string
+	// RecommendationProfile grants access to personalized recommendations and
+	// profile data. Only the application bearer issuer can grant it.
+	RecommendationProfile bool
 }
 
 func (p Principal) AllowsSource(sourceID string) bool {

@@ -37,7 +37,8 @@ func TestResumedInterestProbeObservesEvidenceLateInActiveWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	at := p.UntilMs + 13*DayMs
+	p = p.At(p.UntilMs)
+	at := p.ObservationStartMs + 13*DayMs
 	facts := []Evidence{
 		{ID: "one", CandidateID: "video1", LedgerID: 1, Topics: []string{"craft"}, Kind: "like", AtMs: at},
 		{ID: "two", CandidateID: "video2", LedgerID: 2, Topics: []string{"craft"}, Kind: "like", AtMs: at},

@@ -70,7 +70,19 @@ type Evidence struct {
 	Topics        []string `json:"topics"`
 	AtMs          int64    `json:"atMs"`
 	RetractedAtMs int64    `json:"retractedAtMs,omitempty"`
+	// These fields preserve source causality and stay out of the evidence wire format.
+	SourceOccurredAtMs int64              `json:"-"`
+	SourceActionDomain SourceActionDomain `json:"-"`
 }
+
+type SourceActionDomain int
+
+const (
+	SiteAction SourceActionDomain = iota
+	LegacyFeedback
+	RecommendationFeedback
+)
+
 type Awareness struct {
 	Topic       string   `json:"topic"`
 	State       string   `json:"state"`
@@ -196,38 +208,48 @@ func Weight(kind string) float64 {
 }
 
 // ApplySourceRetractions projects source-side undo events without losing
-// either fact. Undoing an undo makes the earlier facts effective again.
+// either fact. A manual retraction of an undo excludes it on reprojection.
 func ApplySourceRetractions(evidence []Evidence) {
 	order := make([]int, 0, len(evidence))
 	for i, e := range evidence {
-		if e.Sequence > 0 {
+		if e.Sequence > 0 && e.RetractedAtMs == 0 && e.CandidateID != "" && e.SourceActionDomain != RecommendationFeedback &&
+			(strings.HasPrefix(e.Kind, "retract.") || slices.Contains([]string{"like", "favorite", "follow"}, e.Kind)) {
 			order = append(order, i)
 		}
 	}
+	actionTime := func(e Evidence) int64 {
+		// Scoring time is bounded by receipt time. A future-dated positive
+		// still cannot be canceled by an undo that occurred before it.
+		if e.SourceOccurredAtMs > 0 && !strings.HasPrefix(e.Kind, "retract.") {
+			return e.SourceOccurredAtMs
+		}
+		return e.AtMs
+	}
 	sort.SliceStable(order, func(i, j int) bool {
 		a, b := evidence[order[i]], evidence[order[j]]
-		if a.AtMs != b.AtMs {
-			return a.AtMs < b.AtMs
+		if at, bt := actionTime(a), actionTime(b); at != bt {
+			return at < bt
 		}
+		// Equal event times use the source sequence, not ledger insertion order.
 		return a.Sequence < b.Sequence
 	})
-	type identity struct{ id, kind string }
+	type identity struct {
+		id, kind string
+		domain   SourceActionDomain
+	}
 	prior := make(map[identity][]int)
 	for _, i := range order {
 		e := evidence[i]
-		if e.RetractedAtMs != 0 || e.CandidateID == "" {
-			continue
-		}
 		if action, ok := strings.CutPrefix(e.Kind, "retract."); ok {
-			key := identity{e.CandidateID, action}
+			key := identity{e.CandidateID, action, e.SourceActionDomain}
 			// Imports and browser collectors can describe the same live
 			// like. A single platform undo ends that entire prior state.
 			for _, index := range prior[key] {
 				evidence[index].RetractedAtMs = e.AtMs
 			}
 			delete(prior, key)
-		} else if slices.Contains([]string{"like", "favorite", "follow"}, e.Kind) {
-			key := identity{e.CandidateID, e.Kind}
+		} else {
+			key := identity{e.CandidateID, e.Kind, e.SourceActionDomain}
 			prior[key] = append(prior[key], i)
 		}
 	}

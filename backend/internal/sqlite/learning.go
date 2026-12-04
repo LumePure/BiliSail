@@ -72,16 +72,41 @@ func (t learningTx) SaveProfile(ctx context.Context, s profile.Scope, state prof
 	return err
 }
 
+func (t learningTx) SourceReplay(ctx context.Context, s profile.Scope) (after, through int64, err error) {
+	err = t.tx.QueryRowContext(ctx, `
+ SELECT replay_cursor,replay_through FROM learning_profiles
+ WHERE principal_id=? AND source_id=? AND account_id=?`, s.Principal, s.Source, s.Account).Scan(&after, &through)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return after, through, err
+}
+
+func (t learningTx) SaveSourceReplay(ctx context.Context, s profile.Scope, after int64) error {
+	_, err := t.tx.ExecContext(ctx, `
+ UPDATE learning_profiles SET replay_cursor=? WHERE principal_id=? AND source_id=? AND account_id=?`,
+		after, s.Principal, s.Source, s.Account)
+	return err
+}
+
 func (t learningTx) AppendEvent(ctx context.Context, s profile.Scope, e profile.Evidence) error {
 	topics, err := json.Marshal(e.Topics)
 	if err != nil {
 		return err
 	}
 	_, err = t.tx.ExecContext(ctx, `
- INSERT INTO learning_evidence(principal_id,source_id,account_id,evidence_id,source_sequence,candidate_id,kind,topics_json,occurred_at_ms)
- VALUES(?,?,?,?,?,?,?,?,?)
- ON CONFLICT(principal_id,source_id,account_id,source_sequence) DO NOTHING`,
-		s.Principal, s.Source, s.Account, e.ID, e.Sequence, e.CandidateID, e.Kind, string(topics), e.AtMs)
+ INSERT INTO learning_evidence(principal_id,source_id,account_id,evidence_id,source_sequence,candidate_id,kind,topics_json,occurred_at_ms,
+                               source_occurred_at_ms,source_action_domain)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?)
+ ON CONFLICT(principal_id,source_id,account_id,source_sequence) DO UPDATE SET
+   candidate_id=excluded.candidate_id,
+   topics_json=CASE WHEN learning_evidence.candidate_id='' AND excluded.candidate_id<>''
+                      AND coalesce(json_array_length(learning_evidence.topics_json),0)=0
+                   THEN excluded.topics_json ELSE learning_evidence.topics_json END,
+   source_occurred_at_ms=excluded.source_occurred_at_ms,
+   source_action_domain=excluded.source_action_domain`,
+		s.Principal, s.Source, s.Account, e.ID, e.Sequence, e.CandidateID, e.Kind, string(topics), e.AtMs,
+		e.SourceOccurredAtMs, e.SourceActionDomain)
 	return err
 }
 func (t learningTx) RetractEvent(ctx context.Context, s profile.Scope, seq, now int64) error {
@@ -94,7 +119,8 @@ func (t learningTx) RetractEvent(ctx context.Context, s profile.Scope, seq, now 
 func (t learningTx) Evidence(ctx context.Context, s profile.Scope, after int64, limit int) ([]profile.Evidence, error) {
 	// This ledger cursor is independent of the source-event cursor.
 	rows, err := t.tx.QueryContext(ctx, `
- SELECT id,evidence_id,coalesce(source_sequence,0),candidate_id,kind,topics_json,occurred_at_ms,retracted_at_ms
+ SELECT id,evidence_id,coalesce(source_sequence,0),candidate_id,kind,topics_json,occurred_at_ms,retracted_at_ms,
+        source_occurred_at_ms,source_action_domain
  FROM learning_evidence WHERE principal_id=? AND source_id=? AND account_id=? AND id>?
  ORDER BY id LIMIT ?`, s.Principal, s.Source, s.Account, after, limit)
 	if err != nil {
@@ -105,7 +131,8 @@ func (t learningTx) Evidence(ctx context.Context, s profile.Scope, after int64, 
 	for rows.Next() {
 		var e profile.Evidence
 		var topics string
-		if err := rows.Scan(&e.LedgerID, &e.ID, &e.Sequence, &e.CandidateID, &e.Kind, &topics, &e.AtMs, &e.RetractedAtMs); err != nil {
+		if err := rows.Scan(&e.LedgerID, &e.ID, &e.Sequence, &e.CandidateID, &e.Kind, &topics, &e.AtMs, &e.RetractedAtMs,
+			&e.SourceOccurredAtMs, &e.SourceActionDomain); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(topics), &e.Topics); err != nil {

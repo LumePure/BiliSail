@@ -70,7 +70,19 @@ func randomID() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 func validLimit(n int) bool { return n > 0 && n <= maxPage }
+
+// RequireProfileAccess gates both HTTP dispatch and direct service calls.
+func RequireProfileAccess(p sourceapi.Principal) error {
+	if !p.RecommendationProfile {
+		return sourceapi.Error(http.StatusForbidden, "recommendation_profile_denied", "this bearer is not authorized for recommendations and profiles")
+	}
+	return nil
+}
+
 func (s *Service) authorize(ctx context.Context, p sourceapi.Principal, scope profile.Scope) error {
+	if err := RequireProfileAccess(p); err != nil {
+		return err
+	}
 	if p.ID == "" || p.ID != scope.Principal {
 		return sourceapi.Error(403, "account_scope_denied", "account is not owned by this principal")
 	}
@@ -208,7 +220,7 @@ func (s *Service) Start(ctx context.Context, p sourceapi.Principal, scope profil
 	remainingBytes := maxCandidateSnapshotBytes
 	for _, sc := range scopes {
 		acc := Account{Source: sc.Source, Account: sc.Account}
-		err := s.scanCandidates(ctx, sc, func(candidate sourceapi.Candidate) error {
+		_, err := s.scanCandidates(ctx, sc, func(candidate sourceapi.Candidate) error {
 			e, ok := score(candidate, acc, snapshots[acc], now)
 			if !ok || (input.Mode == "surprise" && !surpriseEligible(e, snapshots[acc])) {
 				return nil
@@ -231,6 +243,9 @@ func (s *Service) Start(ctx context.Context, p sourceapi.Principal, scope profil
 	}
 	run.Count = len(entries)
 	if err := s.store.LearningTx(ctx, func(tx Tx) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := lookup(tx); err != nil || replay.Replayed {
 			return err
 		}
@@ -250,28 +265,34 @@ func candidatePayloadBytes(c sourceapi.Candidate) int {
 		len(c.URL) + len(c.Title) + len(c.Description) + len(c.Metadata)
 }
 
-func (s *Service) scanCandidates(ctx context.Context, scope profile.Scope, visit func(sourceapi.Candidate) error) error {
+// scanCandidates reports whether it reached the end of the source pool.
+// Rankings intentionally use a capped window; probe generation requires a complete scan.
+func (s *Service) scanCandidates(ctx context.Context, scope profile.Scope, visit func(sourceapi.Candidate) error) (bool, error) {
 	after := ""
 	for remaining := maxCandidatesPerAccount; remaining > 0; {
-		page, err := s.sources.ListCandidates(ctx, scope.Principal, scope.Source, scope.Account, after, min(remaining, maxPage))
+		limit := min(remaining, maxPage)
+		page, err := s.sources.ListCandidates(ctx, scope.Principal, scope.Source, scope.Account, after, limit)
 		if err != nil {
-			return err
+			return false, err
+		}
+		if len(page.Items) > limit {
+			return false, sourceapi.Error(502, "invalid_candidate_page", "source returned more candidates than requested")
 		}
 		for _, candidate := range page.Items {
 			if err := visit(candidate); err != nil {
-				return err
+				return false, err
 			}
 		}
 		remaining -= len(page.Items)
 		if page.NextCursor == "" {
-			return nil
+			return true, nil
 		}
 		if page.NextCursor <= after || len(page.Items) == 0 {
-			return sourceapi.Error(502, "source_cursor_stalled", "candidate cursor did not advance")
+			return false, sourceapi.Error(502, "source_cursor_stalled", "candidate cursor did not advance")
 		}
 		after = page.NextCursor
 	}
-	return nil
+	return false, nil
 }
 
 func (s *Service) ownedRun(ctx context.Context, p sourceapi.Principal, scope profile.Scope, id string) (Run, error) {
@@ -340,6 +361,10 @@ func (s *Service) Page(ctx context.Context, p sourceapi.Principal, scope profile
 	}
 	for _, entry := range entries {
 		snap := snapshots[entry.Account]
+		if snap.view.Preferences.Exploration == 0 && (run.Mode == "surprise" ||
+			slices.ContainsFunc(entry.Reasons, func(r Reason) bool { return r.Code == "exploration" })) {
+			continue
+		}
 		candidate, err := s.sources.SourceCandidate(ctx, profile.Scope{Principal: scope.Principal, Source: entry.Account.Source, Account: entry.Account.Account}, entry.Candidate.CandidateID)
 		if e, ok := sourceapi.AsAPIError(err); ok && e.Code == "candidate_not_found" {
 			continue

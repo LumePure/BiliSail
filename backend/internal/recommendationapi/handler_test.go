@@ -2,6 +2,7 @@ package recommendationapi_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -17,6 +18,47 @@ import (
 	"github.com/CKopoer/BiliSail/backend/internal/sqlite"
 	"github.com/CKopoer/BiliSail/backend/sourceapi"
 )
+
+func TestSourceBearerAndLegacyExtensionCannotUsePersonalRoutes(t *testing.T) {
+	token := strings.Repeat("source-only", 4)
+	authenticator, err := auth.NewStaticTokenAuthenticator(token, sourceapi.Principal{ID: "owner", AllowedSources: []string{"demo"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Requests without the personal capability must be rejected before dispatch.
+	mux := api.NewHandler(nil, authenticator)
+	secret := "extension-fixture"
+	ext, err := auth.NewExtension(auth.ExtensionConfig{
+		Record:      fmt.Sprintf("abc123def456:%x", sha256.Sum256([]byte(secret))),
+		Origin:      "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+		PrincipalID: "owner", SourceID: "demo", AccountID: "reader",
+	}, token, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ext.Register(mux)
+	send := func(method, path, credential, body string, want int) []byte {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+credential)
+		res := httptest.NewRecorder()
+		mux.ServeHTTP(res, req)
+		if res.Code != want {
+			t.Fatalf("%s %s: status %d want %d: %s", method, path, res.Code, want, res.Body)
+		}
+		return res.Body.Bytes()
+	}
+	var exchanged struct{ Token string }
+	err = json.Unmarshal(send(http.MethodPost, "/api/auth/extension-token", token,
+		`{"key":"obc_ext_abc123def456.`+secret+`"}`, 200), &exchanged)
+	if err != nil || exchanged.Token == "" {
+		t.Fatalf("fixture pairing did not issue a token: %v", err)
+	}
+	base := "/api/v1/sources/demo/accounts/reader"
+	send(http.MethodGet, base+"/profile", exchanged.Token, "", 401)
+	send(http.MethodPatch, base+"/profile", token, "", 403)
+	send(http.MethodPost, base+"/recommendations", token, "", 403)
+}
 
 func TestAccountRoutesRequireAuthorizationAndRoundTrip(t *testing.T) {
 	ctx := context.Background()
@@ -39,7 +81,7 @@ func TestAccountRoutesRequireAuthorizationAndRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := strings.Repeat("fixture", 8)
-	authenticator, err := auth.NewStaticTokenAuthenticator(token, sourceapi.Principal{ID: "owner", AllowedSources: []string{"demo"}})
+	authenticator, err := auth.NewStaticTokenAuthenticator(token, sourceapi.Principal{ID: "owner", AllowedSources: []string{"demo"}, RecommendationProfile: true})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,7 +2,6 @@ package recommendation
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"sort"
 
@@ -11,92 +10,12 @@ import (
 )
 
 type accountSnapshot struct {
-	state    profile.State
-	cursor   int64
-	evidence []profile.Evidence
-	view     profile.View
-	seen     map[string]bool
-}
-
-// syncEvents reads outside the SQLite write transaction. Concurrent consumers
-// compare the cursor before writing a whole page of facts and its checkpoint.
-func (s *Service) syncEvents(ctx context.Context, scope profile.Scope) error {
-	var after int64
-	err := s.store.LearningTx(ctx, func(tx Tx) error {
-		_, cursor, err := tx.LoadProfile(ctx, scope)
-		after = cursor
-		return err
-	})
-	if err != nil {
-		return err
-	}
-	for {
-		page, err := s.sources.ListEvents(ctx, scope.Principal, scope.Source, scope.Account, after, 100)
-		if err != nil {
-			return err
-		}
-		if len(page.Items) == 0 {
-			return nil
-		}
-		if page.NextCursor <= after {
-			return fmt.Errorf("source event cursor did not advance")
-		}
-		evidence := make([]profile.Evidence, 0, len(page.Items))
-		candidates := make(map[string][]string)
-		for _, e := range page.Items {
-			meta := metadata(e.Metadata)
-			kind := normalizeEvent(e.EventType, meta)
-			if kind == "" {
-				continue
-			}
-			var topics []string
-			id := e.CandidateID
-			if id == "" && meta.PlatformItemID != "" && len(meta.PlatformItemID) <= 256 {
-				id = scope.Source + ":" + meta.PlatformItemID
-			}
-			if id != "" {
-				var ok bool
-				topics, ok = candidates[id]
-				if !ok {
-					c, err := s.sources.SourceCandidate(ctx, scope, id)
-					apiErr, known := sourceapi.AsAPIError(err)
-					if err != nil && (e.CandidateID != "" || !known || apiErr.Code != "candidate_not_found") {
-						return err
-					}
-					if err == nil {
-						topics = metadata(c.Metadata).topics()
-					}
-					candidates[id] = topics
-				}
-			}
-			topics = mergeTopics(topics, meta.topics())
-			if e.EventType == "search" && len(topics) == 0 {
-				topics = mergeTopics(nil, []string{meta.Query})
-			}
-			evidence = append(evidence, profile.Evidence{ID: e.EventID, Sequence: e.Sequence, CandidateID: id, Kind: kind, Topics: topics, AtMs: min(e.OccurredAtMs, e.ReceivedAtMs)})
-		}
-		var next int64
-		if err := s.store.LearningTx(ctx, func(tx Tx) error {
-			state, cursor, err := tx.LoadProfile(ctx, scope)
-			if err != nil {
-				return err
-			}
-			next = cursor
-			if cursor != after {
-				return nil
-			}
-			for _, e := range evidence {
-				if err := tx.AppendEvent(ctx, scope, e); err != nil {
-					return err
-				}
-			}
-			next = page.NextCursor
-			return tx.SaveProfile(ctx, scope, state, next)
-		}); err != nil {
-			return err
-		}
-		after = next
-	}
+	state         profile.State
+	cursor        int64
+	evidence      []profile.Evidence
+	view          profile.View
+	seen          map[string]bool
+	resumedProbes []string
 }
 
 func normalizeEvent(kind string, m contentMetadata) string {
@@ -150,6 +69,12 @@ func readSnapshot(ctx context.Context, tx Tx, scope profile.Scope, now int64) (a
 	snapshot.evidence, err = tx.Evidence(ctx, scope, 0, -1)
 	if err != nil {
 		return snapshot, err
+	}
+	snapshot.resumedProbes = snapshot.state.ResumeDeferredProbes(now, latestEvidence(snapshot.evidence))
+	if len(snapshot.resumedProbes) > 0 {
+		if err := tx.SaveProfile(ctx, scope, snapshot.state, snapshot.cursor); err != nil {
+			return snapshot, err
+		}
 	}
 	profile.ApplySourceRetractions(snapshot.evidence)
 	sort.SliceStable(snapshot.evidence, func(i, j int) bool { return snapshot.evidence[i].AtMs < snapshot.evidence[j].AtMs })
@@ -303,6 +228,9 @@ func (s *Service) ProbeAction(ctx context.Context, p sourceapi.Principal, scope 
 					if j != i && other.Topic == item.Topic && other.BlocksNew(now) {
 						return conflict("probe_exists", "another probe already covers this topic")
 					}
+				}
+				if slices.Contains(snapshot.resumedProbes, item.ID) {
+					return nil
 				}
 			}
 			observed := item.Observe(snapshot.evidence, now)
