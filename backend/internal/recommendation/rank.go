@@ -14,26 +14,28 @@ import (
 )
 
 type contentMetadata struct {
-	Topics               []string `json:"topics"`
-	Tags                 []string `json:"tags"`
-	Topic                string   `json:"topic"`
-	Category             string   `json:"category"`
-	Creator              string   `json:"creator"`
-	DurationMs           int64    `json:"durationMs"`
-	Query                string   `json:"query"`
-	PlatformItemID       string   `json:"platformItemId"`
-	Action               string   `json:"action"`
-	FeedbackType         string   `json:"feedbackType"`
-	RetractedAction      string   `json:"retractedAction"`
-	WatchSeconds         float64  `json:"watchSeconds"`
-	VideoDurationSeconds float64  `json:"videoDurationSeconds"`
-	AuthorName           string   `json:"authorName"`
-	ValidUntilMs         *int64   `json:"validUntilMs"`
-	TemporalState        string   `json:"temporalState"`
-	TemporalClass        string   `json:"temporalClass"`
-	TemporalScope        string   `json:"temporalScope"`
-	TemporalConfidence   float64  `json:"temporalConfidence"`
-	TemporalNextReviewMs *int64   `json:"temporalNextReviewAtMs"`
+	Topics                []string `json:"topics"`
+	Tags                  []string `json:"tags"`
+	Topic                 string   `json:"topic"`
+	Category              string   `json:"category"`
+	Creator               string   `json:"creator"`
+	DurationMs            int64    `json:"durationMs"`
+	Query                 string   `json:"query"`
+	PlatformItemID        string   `json:"platformItemId"`
+	Action                string   `json:"action"`
+	FeedbackType          string   `json:"feedbackType"`
+	LegacyFeedbackType    string   `json:"feedback_type"`
+	RetractedAction       string   `json:"retractedAction"`
+	LegacyRetractedAction string   `json:"retracted_action"`
+	WatchSeconds          float64  `json:"watchSeconds"`
+	VideoDurationSeconds  float64  `json:"videoDurationSeconds"`
+	AuthorName            string   `json:"authorName"`
+	ValidUntilMs          *int64   `json:"validUntilMs"`
+	TemporalState         string   `json:"temporalState"`
+	TemporalClass         string   `json:"temporalClass"`
+	TemporalScope         string   `json:"temporalScope"`
+	TemporalConfidence    float64  `json:"temporalConfidence"`
+	TemporalNextReviewMs  *int64   `json:"temporalNextReviewAtMs"`
 }
 
 func metadata(raw json.RawMessage) contentMetadata {
@@ -50,6 +52,7 @@ func metadata(raw json.RawMessage) contentMetadata {
 		{"creator", &m.Creator}, {"durationMs", &m.DurationMs}, {"query", &m.Query},
 		{"authorName", &m.AuthorName}, {"platformItemId", &m.PlatformItemID}, {"action", &m.Action},
 		{"feedbackType", &m.FeedbackType}, {"retractedAction", &m.RetractedAction},
+		{"feedback_type", &m.LegacyFeedbackType}, {"retracted_action", &m.LegacyRetractedAction},
 		{"watchSeconds", &m.WatchSeconds}, {"videoDurationSeconds", &m.VideoDurationSeconds},
 		{"validUntilMs", &m.ValidUntilMs}, {"temporalState", &m.TemporalState},
 		{"temporalClass", &m.TemporalClass}, {"temporalScope", &m.TemporalScope},
@@ -58,6 +61,12 @@ func metadata(raw json.RawMessage) contentMetadata {
 		if raw, ok := fields[field.key]; ok {
 			_ = json.Unmarshal(raw, field.dst)
 		}
+	}
+	if m.FeedbackType == "" {
+		m.FeedbackType = strings.ToLower(strings.TrimSpace(m.LegacyFeedbackType))
+	}
+	if m.RetractedAction == "" {
+		m.RetractedAction = strings.ToLower(strings.TrimSpace(m.LegacyRetractedAction))
 	}
 	return m
 }
