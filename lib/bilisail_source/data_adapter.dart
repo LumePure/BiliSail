@@ -459,15 +459,43 @@ BiliSailSourceCandidate _searchCandidate(SearchEntry entry) => switch (entry) {
 };
 
 BiliSailSourceCandidate _historyCandidate(WatchHistoryEntry entry) {
+  if (entry.episodeId case final episodeId?) {
+    if (!RegExp(r'^[1-9][0-9]{0,19}$').hasMatch(episodeId)) {
+      throw const BiliSailSourceFailure(
+        'invalid_candidate',
+        'A PGC history item does not contain a valid episode ID.',
+      );
+    }
+    final video = entry.video;
+    final videoCandidate = video != null && video.id.isValid
+        ? _videoCandidate(video)
+        : null;
+    return _candidate(
+      platformItemId: 'ep$episodeId',
+      kind: 'bangumi',
+      url: 'https://www.bilibili.com/bangumi/play/ep$episodeId',
+      title: videoCandidate?.title ?? video?.title ?? entry.title,
+      visibility: 'private',
+      coverUrl: video?.coverUrl ?? entry.coverUrl,
+      metadata: {
+        ...?videoCandidate?.metadata,
+        if (videoCandidate == null) ...{
+          'authorName': video?.author ?? entry.author,
+          'authorMid': ?video?.authorId?.value,
+          'durationMs': ?video?.duration.inMilliseconds,
+        },
+        'watchedAtMs': entry.watchedAt.millisecondsSinceEpoch,
+        'positionMs': entry.position.inMilliseconds,
+        'cid': ?entry.part?.cid,
+      },
+    );
+  }
   if (entry.video case final video?) {
     final videoCandidate = _videoCandidate(video);
-    final episodeId = entry.episodeId;
     return _candidate(
-      platformItemId: episodeId == null ? video.id.value : 'ep$episodeId',
-      kind: episodeId == null ? 'video' : 'bangumi',
-      url: episodeId == null
-          ? videoCandidate.url
-          : 'https://www.bilibili.com/bangumi/play/ep$episodeId',
+      platformItemId: video.id.value,
+      kind: 'video',
+      url: videoCandidate.url,
       title: videoCandidate.title,
       publishedAt: video.publishedAt,
       visibility: 'private',

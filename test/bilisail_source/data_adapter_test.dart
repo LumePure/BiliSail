@@ -19,6 +19,43 @@ void main() {
   final account = BiliSailAccount.fromVerifiedMid('12345678');
   final cancellation = RequestCancellation();
 
+  test('epid-only playback history emits a PGC candidate', () async {
+    final entry = WatchHistoryEntry(
+      video: const VideoSummary(
+        id: VideoId(''),
+        title: 'Episode without BV',
+        coverUrl: '',
+        author: 'Creator',
+        duration: Duration(minutes: 24),
+      ),
+      part: const VideoPart(
+        cid: 'cid-9',
+        page: 1,
+        title: 'Episode 9',
+        duration: Duration(minutes: 24),
+      ),
+      episodeId: '9009',
+      position: const Duration(minutes: 2),
+      watchedAt: DateTime.fromMillisecondsSinceEpoch(1730000000123),
+    );
+    final repository = _HistoryRepository(
+      WatchHistoryPage([entry], hasMore: false),
+    );
+    final adapter = BiliSailDataAdapter(
+      account: account,
+      library: repository,
+      currentSessionScope: () => account.scope,
+    );
+
+    final page = await adapter.history(cancellation: cancellation);
+
+    final candidate = page.items.single.toCandidateInput();
+    expect(candidate['platformItemId'], 'ep9009');
+    expect(candidate['kind'], 'bangumi');
+    expect(candidate['url'], 'https://www.bilibili.com/bangumi/play/ep9009');
+    expect(candidate['title'], 'Episode without BV');
+  });
+
   test('history publishes canonical links without treating watch time as publication', () async {
     final watchedAt = DateTime.fromMillisecondsSinceEpoch(1730000000123);
     final history = _HistoryRepository(

@@ -6,8 +6,13 @@
  * visible result cards, and posts the videos back to the backend.
  */
 
-import { apiUrl } from "../shared/backend-endpoint.ts";
 import { authenticatedFetch } from "../shared/auth.ts";
+import {
+  biliSessionHeaders,
+  getBiliRequestContext,
+  isSameBiliSession,
+  type BiliRequestContext,
+} from "../shared/bili-session.ts";
 import { withTaskTabMarker } from "../shared/task-tab.ts";
 import { createTaskTab } from "./task-tab.ts";
 
@@ -76,6 +81,9 @@ let taskTabId: number | null = null;
 let taskTimeoutId: ReturnType<typeof setTimeout> | null = null;
 let messageRetryTimeoutId: ReturnType<typeof setTimeout> | null = null;
 let currentTaskId: string | null = null;
+let currentExecutionId: string | null = null;
+let currentTaskContext: BiliRequestContext | null = null;
+let dispatcherRequestInFlight = false;
 let taskUpdateListener: ((tabId: number, changeInfo: { status?: string }) => void) | null = null;
 
 // ---------------------------------------------------------------------------
@@ -131,9 +139,12 @@ export function computeBiliTaskTimeoutMs(_task: BiliTask): number {
   return TASK_TIMEOUT_MS;
 }
 
-export function buildBiliExecuteMessageData(task: BiliTask): Record<string, unknown> {
+export function buildBiliExecuteMessageData(
+  task: BiliTask,
+  executionId = task.id,
+): Record<string, unknown> {
   const data: Record<string, unknown> = {
-    task_id: task.id,
+    task_id: executionId,
     type: task.type,
     query: taskQuery(task),
   };
@@ -148,10 +159,11 @@ export function buildBiliExecuteMessageData(task: BiliTask): Record<string, unkn
 // Backend API
 // ---------------------------------------------------------------------------
 
-async function fetchNextTask(): Promise<BiliTask | null> {
+async function fetchNextTask(context: BiliRequestContext): Promise<BiliTask | null> {
   try {
-    const response = await authenticatedFetch(await apiUrl("/sources/bili/next-task"), {
+    const response = await authenticatedFetch(`${context.baseUrl}/sources/bili/next-task`, {
       method: "GET",
+      headers: biliSessionHeaders(context),
     });
     if (response.status === 204) return null;
     if (!response.ok) return null;
@@ -162,8 +174,12 @@ async function fetchNextTask(): Promise<BiliTask | null> {
   }
 }
 
-async function postTaskResult(result: BiliTaskResult): Promise<void> {
-  const url = await apiUrl("/sources/bili/task-result");
+async function postTaskResult(
+  result: BiliTaskResult,
+  context: BiliRequestContext | null,
+): Promise<void> {
+  if (!context) return;
+  const url = `${context.baseUrl}/sources/bili/task-result`;
   const body = JSON.stringify(result);
   // The local bridge deduplicates the same result for the same attempt.
   // Never retry a rejected or stale attempt; only retry transient delivery.
@@ -171,7 +187,10 @@ async function postTaskResult(result: BiliTaskResult): Promise<void> {
     try {
       const response = await authenticatedFetch(url, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          ...biliSessionHeaders(context),
+          "content-type": "application/json",
+        },
         body,
         signal: AbortSignal.timeout(5_000),
       });
@@ -180,6 +199,21 @@ async function postTaskResult(result: BiliTaskResult): Promise<void> {
       // The result may already be recorded; resend exactly the same body.
     }
   }
+}
+
+async function postTaskResultForCurrentSession(
+  result: BiliTaskResult,
+  context: BiliRequestContext | null,
+): Promise<void> {
+  if (!context) return;
+  let currentContext: BiliRequestContext | null;
+  try {
+    currentContext = await getBiliRequestContext();
+  } catch {
+    return;
+  }
+  if (!isSameBiliSession(context, currentContext)) return;
+  await postTaskResult(result, context);
 }
 
 // ---------------------------------------------------------------------------
@@ -204,19 +238,25 @@ function cleanupTask(): void {
   }
   taskTabId = null;
   currentTaskId = null;
+  currentExecutionId = null;
+  currentTaskContext = null;
   taskInFlight = false;
   releaseDispatcherMutex("bili");
+}
+
+export function cancelBiliTaskForSessionChange(): void {
+  if (taskInFlight) cleanupTask();
 }
 
 function armTaskTimeout(task: BiliTask): void {
   taskTimeoutId = setTimeout(() => {
     if (currentTaskId !== task.id) return;
-    void postTaskResult({
+    void postTaskResultForCurrentSession({
       task_id: task.id,
       status: "failed",
       error: "task_timeout",
       debug: { timeout_ms: computeBiliTaskTimeoutMs(task) },
-    });
+    }, currentTaskContext);
     cleanupTask();
   }, computeBiliTaskTimeoutMs(task));
 }
@@ -258,12 +298,33 @@ function scheduleExecuteMessageRetry(task: BiliTask, startedAt: number): void {
   }, CONTENT_SCRIPT_RETRY_INTERVAL_MS);
 }
 
-function sendExecuteMessage(task: BiliTask, startedAt: number = Date.now()): void {
-  if (taskTabId === null || currentTaskId !== task.id) return;
+async function sendExecuteMessage(task: BiliTask, startedAt: number = Date.now()): Promise<void> {
+  if (taskTabId === null || currentTaskId !== task.id || currentExecutionId === null) return;
+  const tabId = taskTabId;
+  const executionId = currentExecutionId;
+  const taskContext = currentTaskContext;
+  if (!taskContext) return;
+  let currentContext: BiliRequestContext | null;
+  try {
+    currentContext = await getBiliRequestContext();
+  } catch {
+    if (currentExecutionId === executionId) cleanupTask();
+    return;
+  }
+  if (
+    taskTabId !== tabId ||
+    currentTaskId !== task.id ||
+    currentExecutionId !== executionId ||
+    currentTaskContext !== taskContext
+  ) return;
+  if (!isSameBiliSession(taskContext, currentContext)) {
+    cleanupTask();
+    return;
+  }
   void chrome.tabs
-    .sendMessage(taskTabId, {
+    .sendMessage(tabId, {
       action: "BILI_TASK_EXECUTE",
-      data: buildBiliExecuteMessageData(task),
+      data: buildBiliExecuteMessageData(task, executionId),
     })
     .catch(() => {
       if (currentTaskId !== task.id) return;
@@ -271,40 +332,64 @@ function sendExecuteMessage(task: BiliTask, startedAt: number = Date.now()): voi
         scheduleExecuteMessageRetry(task, startedAt);
         return;
       }
-      void postTaskResult({
+      void postTaskResultForCurrentSession({
         task_id: task.id,
         status: "failed",
         error: "sendMessage_failed",
-      });
+      }, currentTaskContext);
       cleanupTask();
     });
 }
 
-export async function executeTask(task: BiliTask): Promise<void> {
+function newExecutionId(): string {
+  return typeof globalThis.crypto?.randomUUID === "function"
+    ? globalThis.crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
+export async function executeTask(
+  task: BiliTask,
+  capturedContext?: BiliRequestContext,
+  mutexHeld = false,
+): Promise<void> {
   if (taskInFlight) return;
-  if (!tryAcquireDispatcherMutex("bili")) return;
+  if (!mutexHeld && !tryAcquireDispatcherMutex("bili")) return;
+
+  let context: BiliRequestContext | null;
+  try {
+    context = capturedContext ?? await getBiliRequestContext();
+  } catch {
+    releaseDispatcherMutex("bili");
+    return;
+  }
+  if (!context || context.mid === "0") {
+    releaseDispatcherMutex("bili");
+    return;
+  }
 
   const url = buildBiliTaskUrl(task);
   if (!url) {
-    await postTaskResult({ task_id: task.id, status: "failed", error: "no_url" });
+    await postTaskResultForCurrentSession({ task_id: task.id, status: "failed", error: "no_url" }, context);
     releaseDispatcherMutex("bili");
     return;
   }
 
   taskInFlight = true;
   currentTaskId = task.id;
+  currentExecutionId = newExecutionId();
+  currentTaskContext = context;
 
   try {
     const tab = await createTaskTab({ url, active: false });
     taskTabId = tab.id ?? null;
   } catch {
-    await postTaskResult({ task_id: task.id, status: "failed", error: "tab_create_failed" });
+    await postTaskResultForCurrentSession({ task_id: task.id, status: "failed", error: "tab_create_failed" }, context);
     cleanupTask();
     return;
   }
 
   if (taskTabId === null) {
-    await postTaskResult({ task_id: task.id, status: "failed", error: "tab_id_unknown" });
+    await postTaskResultForCurrentSession({ task_id: task.id, status: "failed", error: "tab_id_unknown" }, context);
     cleanupTask();
     return;
   }
@@ -313,19 +398,53 @@ export async function executeTask(task: BiliTask): Promise<void> {
   onTabReady(taskTabId, () => sendExecuteMessage(task));
 }
 
-export async function handleBiliTaskResult(result: BiliTaskResult): Promise<void> {
-  if (!taskInFlight || result.task_id !== currentTaskId) return;
-  await postTaskResult(result);
+export async function handleBiliTaskResult(
+  result: BiliTaskResult,
+  senderTabId: number,
+): Promise<void> {
+  if (
+    !taskInFlight ||
+    senderTabId !== taskTabId ||
+    currentTaskId === null ||
+    result.task_id !== currentExecutionId ||
+    !currentTaskContext
+  ) return;
+  const activeContext = currentTaskContext;
+  let latestContext: BiliRequestContext | null;
+  try {
+    latestContext = await getBiliRequestContext();
+  } catch {
+    cleanupTask();
+    return;
+  }
+  if (!isSameBiliSession(activeContext, latestContext)) {
+    cleanupTask();
+    return;
+  }
+  await postTaskResult({ ...result, task_id: currentTaskId }, activeContext);
   if (result.status !== "partial") {
     cleanupTask();
   }
 }
 
 async function pollNextTask(): Promise<void> {
-  if (taskInFlight) return;
-  const task = await fetchNextTask();
-  if (!task) return;
-  await executeTask(task);
+  if (typeof chrome === "undefined" || !chrome.tabs) return;
+  if (taskInFlight || dispatcherRequestInFlight || !tryAcquireDispatcherMutex("bili")) return;
+  dispatcherRequestInFlight = true;
+  let leaseOwnershipTransferred = false;
+  try {
+    const context = await getBiliRequestContext();
+    if (!context || context.mid === "0") return;
+    const task = await fetchNextTask(context);
+    if (!task) return;
+    const latestContext = await getBiliRequestContext();
+    if (!isSameBiliSession(context, latestContext)) return;
+    await executeTask(task, context, true);
+    leaseOwnershipTransferred = true;
+  } finally {
+    dispatcherRequestInFlight = false;
+    if (!leaseOwnershipTransferred) releaseDispatcherMutex("bili");
+  }
 }
 
 export function startBiliTaskPolling(intervalMs: number = DEFAULT_POLL_INTERVAL_MS): void {

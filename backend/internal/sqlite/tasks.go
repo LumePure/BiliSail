@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/CKopoer/BiliSail/backend/platform/bilibili"
 	"github.com/CKopoer/BiliSail/backend/sourceapi"
 )
 
@@ -97,17 +98,24 @@ func (s *Store) EnqueueTask(ctx context.Context, principalID, sourceID, accountI
 }
 
 func (s *Store) ClaimTask(ctx context.Context, principalID, sourceID, accountID string, leaseDurationMs, nowMs int64) (*sourceapi.TaskLease, error) {
-	return s.claimTask(ctx, principalID, sourceID, accountID, "", "v1", leaseDurationMs, nowMs)
+	return s.claimTask(ctx, principalID, sourceID, accountID, "", "v1", leaseDurationMs, 0, nowMs)
 }
 
 func (s *Store) ClaimExtensionTask(ctx context.Context, principalID, sourceID, accountID, taskType string, leaseDurationMs, nowMs int64) (*sourceapi.TaskLease, error) {
 	if taskType == "" {
 		return nil, sourceapi.Error(http.StatusBadRequest, "invalid_task_type", "extension claim requires a task type")
 	}
-	return s.claimTask(ctx, principalID, sourceID, accountID, taskType, "extension", leaseDurationMs, nowMs)
+	return s.claimTask(ctx, principalID, sourceID, accountID, taskType, "extension", leaseDurationMs, 0, nowMs)
 }
 
-func (s *Store) claimTask(ctx context.Context, principalID, sourceID, accountID, taskType, transport string, leaseDurationMs, nowMs int64) (*sourceapi.TaskLease, error) {
+func (s *Store) ClaimExtensionTaskForSession(ctx context.Context, principalID, sourceID, accountID, taskType string, leaseDurationMs, sessionEpoch, nowMs int64) (*sourceapi.TaskLease, error) {
+	if taskType == "" || sessionEpoch <= 0 {
+		return nil, sourceapi.Error(http.StatusBadRequest, "invalid_session_epoch", "extension claim requires a task type and positive session epoch")
+	}
+	return s.claimTask(ctx, principalID, sourceID, accountID, taskType, "extension", leaseDurationMs, sessionEpoch, nowMs)
+}
+
+func (s *Store) claimTask(ctx context.Context, principalID, sourceID, accountID, taskType, transport string, leaseDurationMs, sessionEpoch, nowMs int64) (*sourceapi.TaskLease, error) {
 	if leaseDurationMs < minLeaseDurationMs || leaseDurationMs > maxLeaseDurationMs {
 		return nil, sourceapi.Error(http.StatusBadRequest, "invalid_lease_duration", "leaseDurationMs must be between 1000 and 300000")
 	}
@@ -118,6 +126,11 @@ func (s *Store) claimTask(ctx context.Context, principalID, sourceID, accountID,
 	defer tx.Rollback()
 	if _, err := readAccount(ctx, tx, principalID, sourceID, accountID); err != nil {
 		return nil, err
+	}
+	if transport == "extension" && sessionEpoch > 0 {
+		if err := requireCurrentBilibiliSession(ctx, tx, principalID, sourceID, accountID, sessionEpoch); err != nil {
+			return nil, err
+		}
 	}
 	if err := expireLeases(ctx, tx, principalID, sourceID, accountID, nowMs); err != nil {
 		return nil, err
@@ -161,9 +174,13 @@ func (s *Store) claimTask(ctx context.Context, principalID, sourceID, accountID,
 		newAttempt, expiresAtMs, nowMs, taskID); err != nil {
 		return nil, err
 	}
+	var epoch any
+	if transport == "extension" && sessionEpoch > 0 {
+		epoch = sessionEpoch
+	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO task_attempts (task_id, attempt, attempt_id, transport, lease_token_hash, lease_expires_at_ms, started_at_ms, outcome)
-		VALUES (?, ?, ?, ?, ?, ?, ?, 'leased')`, taskID, newAttempt, attemptID, transport, tokenHash, expiresAtMs, nowMs); err != nil {
+		INSERT INTO task_attempts (task_id, attempt, attempt_id, transport, lease_token_hash, lease_expires_at_ms, started_at_ms, outcome, session_epoch)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 'leased', ?)`, taskID, newAttempt, attemptID, transport, tokenHash, expiresAtMs, nowMs, epoch); err != nil {
 		return nil, err
 	}
 	task.Attempts = newAttempt
@@ -354,20 +371,156 @@ func expireLeases(ctx context.Context, tx *sql.Tx, principalID, sourceID, accoun
 }
 
 func (s *Store) RecordTaskResult(ctx context.Context, principalID, sourceID, accountID, taskID string, input sourceapi.TaskResultInput, nowMs int64) (sourceapi.TaskResultReceipt, error) {
-	return s.recordTaskResult(ctx, principalID, sourceID, accountID, taskID, hashSecret(input.LeaseToken), "", input.TaskOutcome, nowMs)
+	return s.recordTaskResult(ctx, principalID, sourceID, accountID, taskID, hashSecret(input.LeaseToken), "", input.TaskOutcome, nil, 0, nowMs)
 }
 
 func (s *Store) RecordExtensionTaskResult(ctx context.Context, principalID, sourceID, accountID, attemptID string, outcome sourceapi.TaskOutcome, nowMs int64) (sourceapi.TaskResultReceipt, error) {
-	return s.recordTaskResult(ctx, principalID, sourceID, accountID, "", "", attemptID, outcome, nowMs)
+	return s.recordTaskResult(ctx, principalID, sourceID, accountID, "", "", attemptID, outcome, nil, 0, nowMs)
 }
 
-func (s *Store) recordTaskResult(ctx context.Context, principalID, sourceID, accountID, taskID, tokenHash, attemptID string, input sourceapi.TaskOutcome, nowMs int64) (sourceapi.TaskResultReceipt, error) {
+func (s *Store) RecordExtensionTaskResultForSession(ctx context.Context, principalID, sourceID, accountID, attemptID string, sessionEpoch int64, outcome sourceapi.TaskOutcome, candidates sourceapi.CandidateBatch, nowMs int64) (sourceapi.TaskResultReceipt, error) {
+	if sessionEpoch <= 0 {
+		return sourceapi.TaskResultReceipt{}, sourceapi.Error(http.StatusBadRequest, "invalid_session_epoch", "extension result requires a positive session epoch")
+	}
+	items, err := normalizeCandidateItems(candidates.Items)
+	if err != nil {
+		return sourceapi.TaskResultReceipt{}, err
+	}
+	candidates.Items = items
+	return s.recordTaskResult(ctx, principalID, sourceID, accountID, "", "", attemptID, outcome, &candidates, sessionEpoch, nowMs)
+}
+
+func (s *Store) IngestExtensionPartialCandidates(ctx context.Context, principalID, sourceID, accountID, attemptID string, sessionEpoch int64, batch sourceapi.CandidateBatch, nowMs int64) (sourceapi.BatchReceipt, error) {
+	if sessionEpoch <= 0 || strings.TrimSpace(attemptID) != attemptID || attemptID == "" {
+		return sourceapi.BatchReceipt{}, resultRejection("stale_lease")
+	}
+	items, err := normalizeCandidateItems(batch.Items)
+	if err != nil {
+		return sourceapi.BatchReceipt{}, err
+	}
+	batch.Items = items
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return sourceapi.BatchReceipt{}, err
+	}
+	defer tx.Rollback()
+	if _, err := readAccount(ctx, tx, principalID, sourceID, accountID); err != nil {
+		return sourceapi.BatchReceipt{}, err
+	}
+	if err := requireCurrentBilibiliSession(ctx, tx, principalID, sourceID, accountID, sessionEpoch); err != nil {
+		return sourceapi.BatchReceipt{}, err
+	}
+	var taskID string
+	var attempt, expiresAtMs int64
+	err = tx.QueryRowContext(ctx, `
+		SELECT a.task_id, a.attempt, a.lease_expires_at_ms FROM task_attempts a
+		JOIN tasks t ON t.task_id = a.task_id
+		WHERE a.attempt_id = ? AND a.transport = 'extension' AND a.session_epoch = ? AND a.outcome = 'leased'
+			AND t.principal_id = ? AND t.source_id = ? AND t.account_id = ?
+			AND t.status = 'leased' AND t.attempts = a.attempt`,
+		attemptID, sessionEpoch, principalID, sourceID, accountID).Scan(&taskID, &attempt, &expiresAtMs)
+	if err == sql.ErrNoRows {
+		return sourceapi.BatchReceipt{}, resultRejection("stale_lease")
+	}
+	if err != nil {
+		return sourceapi.BatchReceipt{}, err
+	}
+	if nowMs >= expiresAtMs {
+		if err := expireLeases(ctx, tx, principalID, sourceID, accountID, nowMs); err != nil {
+			return sourceapi.BatchReceipt{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return sourceapi.BatchReceipt{}, err
+		}
+		return sourceapi.BatchReceipt{}, resultRejection("lease_expired")
+	}
+	if err := checkCapability(ctx, tx, sourceID, "candidate_types_json", batch.Items, func(item sourceapi.CandidateInput) string { return item.Kind }); err != nil {
+		return sourceapi.BatchReceipt{}, err
+	}
+	receipt, err := upsertCandidatesTx(ctx, tx, principalID, sourceID, accountID, batch.Items, nowMs)
+	if err != nil {
+		return sourceapi.BatchReceipt{}, err
+	}
+	newExpiresAtMs := nowMs + 1_000
+	if newExpiresAtMs > expiresAtMs {
+		if _, err := tx.ExecContext(ctx, `UPDATE task_attempts SET lease_expires_at_ms = ? WHERE task_id = ? AND attempt = ? AND outcome = 'leased' AND lease_expires_at_ms > ?`, newExpiresAtMs, taskID, attempt, nowMs); err != nil {
+			return sourceapi.BatchReceipt{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET lease_expires_at_ms = ?, updated_at_ms = ? WHERE task_id = ? AND status = 'leased' AND attempts = ? AND lease_expires_at_ms > ?`, newExpiresAtMs, nowMs, taskID, attempt, nowMs); err != nil {
+			return sourceapi.BatchReceipt{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return sourceapi.BatchReceipt{}, err
+	}
+	return receipt, nil
+}
+
+func (s *Store) ObserveBilibiliSession(ctx context.Context, principalID, sourceID, accountID, mid string, sessionEpoch, nowMs int64) (bool, int64, error) {
+	if sourceID != bilibili.SourceID || sessionEpoch <= 0 || nowMs <= 0 {
+		return false, 0, sourceapi.Error(http.StatusBadRequest, "invalid_bilibili_session", "Bilibili session requires an account and positive epoch")
+	}
+	if mid != "0" {
+		_, canonicalMID, err := bilibili.StableAccountAlias(mid)
+		if err != nil || canonicalMID != mid {
+			return false, 0, sourceapi.Error(http.StatusBadRequest, "invalid_bilibili_mid", "Bilibili MID must be a canonical decimal string")
+		}
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, 0, err
+	}
+	defer tx.Rollback()
+	account, err := readAccount(ctx, tx, principalID, sourceID, accountID)
+	if err != nil {
+		return false, 0, err
+	}
+	var savedEpoch int64
+	var savedMID string
+	err = tx.QueryRowContext(ctx, `SELECT session_epoch, platform_mid FROM bilibili_browser_sessions WHERE principal_id = ? AND source_id = ? AND account_id = ?`, principalID, sourceID, accountID).Scan(&savedEpoch, &savedMID)
+	if err != nil && err != sql.ErrNoRows {
+		return false, 0, err
+	}
+	if mid != "0" && mid != account.PlatformAccountID {
+		if err == sql.ErrNoRows {
+			return false, 0, tx.Commit()
+		}
+		return false, savedEpoch, tx.Commit()
+	}
+	switch {
+	case err == sql.ErrNoRows:
+		if _, err := tx.ExecContext(ctx, `INSERT INTO bilibili_browser_sessions (principal_id, source_id, account_id, session_epoch, platform_mid, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?)`, principalID, sourceID, accountID, sessionEpoch, mid, nowMs); err != nil {
+			return false, 0, err
+		}
+	case sessionEpoch < savedEpoch:
+		return false, savedEpoch, tx.Commit()
+	case sessionEpoch == savedEpoch && savedMID != mid:
+		return false, savedEpoch, tx.Commit()
+	case sessionEpoch > savedEpoch:
+		if _, err := tx.ExecContext(ctx, `UPDATE bilibili_browser_sessions SET session_epoch = ?, platform_mid = ?, updated_at_ms = ? WHERE principal_id = ? AND source_id = ? AND account_id = ?`, sessionEpoch, mid, nowMs, principalID, sourceID, accountID); err != nil {
+			return false, savedEpoch, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, savedEpoch, err
+	}
+	return mid == account.PlatformAccountID, sessionEpoch, nil
+}
+
+func (s *Store) recordTaskResult(ctx context.Context, principalID, sourceID, accountID, taskID, tokenHash, attemptID string, input sourceapi.TaskOutcome, candidates *sourceapi.CandidateBatch, sessionEpoch, nowMs int64) (sourceapi.TaskResultReceipt, error) {
 	payload, err := sourceapi.NormalizeJSONObject(input.Payload)
 	if err != nil {
 		return sourceapi.TaskResultReceipt{}, sourceapi.Error(http.StatusBadRequest, "invalid_payload", "result payload must be a JSON object without credential fields")
 	}
 	input.Payload = payload
-	resultHash, err := fingerprint(input)
+	var fingerprintValue any = input
+	if candidates != nil {
+		fingerprintValue = struct {
+			Outcome    sourceapi.TaskOutcome    `json:"outcome"`
+			Candidates sourceapi.CandidateBatch `json:"candidates"`
+		}{Outcome: input, Candidates: *candidates}
+	}
+	resultHash, err := fingerprint(fingerprintValue)
 	if err != nil {
 		return sourceapi.TaskResultReceipt{}, err
 	}
@@ -379,15 +532,21 @@ func (s *Store) recordTaskResult(ctx context.Context, principalID, sourceID, acc
 	if _, err := readAccount(ctx, tx, principalID, sourceID, accountID); err != nil {
 		return sourceapi.TaskResultReceipt{}, err
 	}
+	if attemptID != "" && sessionEpoch > 0 {
+		if err := requireCurrentBilibiliSession(ctx, tx, principalID, sourceID, accountID, sessionEpoch); err != nil {
+			return sourceapi.TaskResultReceipt{}, err
+		}
+	}
 	var attempt int
 	var expiresAtMs int64
+	var attemptEpoch int64
 	if attemptID != "" {
 		err = tx.QueryRowContext(ctx, `
-			SELECT a.task_id, a.attempt, a.lease_expires_at_ms FROM task_attempts a
+			SELECT a.task_id, a.attempt, a.lease_expires_at_ms, coalesce(a.session_epoch, 0) FROM task_attempts a
 			JOIN tasks t ON t.task_id = a.task_id
 			WHERE a.attempt_id = ? AND a.transport = 'extension'
 				AND t.principal_id = ? AND t.source_id = ? AND t.account_id = ?`,
-			attemptID, principalID, sourceID, accountID).Scan(&taskID, &attempt, &expiresAtMs)
+			attemptID, principalID, sourceID, accountID).Scan(&taskID, &attempt, &expiresAtMs, &attemptEpoch)
 	} else {
 		err = tx.QueryRowContext(ctx, `
 			SELECT a.attempt, a.lease_expires_at_ms FROM task_attempts a
@@ -401,6 +560,9 @@ func (s *Store) recordTaskResult(ctx context.Context, principalID, sourceID, acc
 	}
 	if err != nil {
 		return sourceapi.TaskResultReceipt{}, err
+	}
+	if attemptID != "" && ((attemptEpoch > 0 && attemptEpoch != sessionEpoch) || (attemptEpoch == 0 && sessionEpoch > 0)) {
+		return sourceapi.TaskResultReceipt{}, resultRejection("stale_lease")
 	}
 	task, err := scanTask(ctx, tx, principalID, sourceID, accountID, taskID)
 	if err != nil {
@@ -418,10 +580,12 @@ func (s *Store) recordTaskResult(ctx context.Context, principalID, sourceID, acc
 		if rejection != "" {
 			return sourceapi.TaskResultReceipt{}, resultRejection(rejection)
 		}
-		var receipt sourceapi.TaskResultReceipt
-		if err := json.Unmarshal([]byte(savedReceipt), &receipt); err != nil {
+		var saved taskResultReceiptRecord
+		if err := json.Unmarshal([]byte(savedReceipt), &saved); err != nil {
 			return sourceapi.TaskResultReceipt{}, err
 		}
+		receipt := saved.TaskResultReceipt
+		receipt.CandidateAcceptedCount = saved.CandidateAcceptedCount
 		receipt.Replayed = true
 		return receipt, nil
 	}
@@ -437,7 +601,7 @@ func (s *Store) recordTaskResult(ctx context.Context, principalID, sourceID, acc
 		}
 	}
 	if rejection != "" {
-		if err := saveTaskResult(ctx, tx, taskID, attempt, input.ResultID, resultHash, rejection, sourceapi.TaskResultReceipt{}, nowMs); err != nil {
+		if err := saveTaskResult(ctx, tx, taskID, attempt, input.ResultID, resultHash, rejection, sourceapi.TaskResultReceipt{}, 0, nowMs); err != nil {
 			return sourceapi.TaskResultReceipt{}, err
 		}
 		if err := appendStreamEvent(ctx, tx, principalID, sourceID, accountID, "source.task.result_rejected", map[string]any{
@@ -449,6 +613,17 @@ func (s *Store) recordTaskResult(ctx context.Context, principalID, sourceID, acc
 			return sourceapi.TaskResultReceipt{}, err
 		}
 		return sourceapi.TaskResultReceipt{}, resultRejection(rejection)
+	}
+	candidateAcceptedCount := 0
+	if candidates != nil && len(candidates.Items) > 0 {
+		if err := checkCapability(ctx, tx, sourceID, "candidate_types_json", candidates.Items, func(item sourceapi.CandidateInput) string { return item.Kind }); err != nil {
+			return sourceapi.TaskResultReceipt{}, err
+		}
+		candidateReceipt, err := upsertCandidatesTx(ctx, tx, principalID, sourceID, accountID, candidates.Items, nowMs)
+		if err != nil {
+			return sourceapi.TaskResultReceipt{}, err
+		}
+		candidateAcceptedCount = candidateReceipt.AcceptedCount
 	}
 
 	resultStatus := sourceapi.TaskSucceeded
@@ -501,8 +676,8 @@ func (s *Store) recordTaskResult(ctx context.Context, principalID, sourceID, acc
 		resultStatus, availableAtMs, storedPayload, nullableString(errorCode), nullableString(errorMessage), retryable, nowMs, taskID); err != nil {
 		return sourceapi.TaskResultReceipt{}, err
 	}
-	receipt := sourceapi.TaskResultReceipt{TaskID: taskID, Status: resultStatus, Attempt: task.Attempts, NextRetryAtMs: nextRetryAtMs}
-	if err := saveTaskResult(ctx, tx, taskID, attempt, input.ResultID, resultHash, "", receipt, nowMs); err != nil {
+	receipt := sourceapi.TaskResultReceipt{TaskID: taskID, Status: resultStatus, Attempt: task.Attempts, NextRetryAtMs: nextRetryAtMs, CandidateAcceptedCount: candidateAcceptedCount}
+	if err := saveTaskResult(ctx, tx, taskID, attempt, input.ResultID, resultHash, "", receipt, candidateAcceptedCount, nowMs); err != nil {
 		return sourceapi.TaskResultReceipt{}, err
 	}
 	streamType := "source.task.completed"
@@ -511,7 +686,7 @@ func (s *Store) recordTaskResult(ctx context.Context, principalID, sourceID, acc
 	} else if resultStatus == sourceapi.TaskFailed {
 		streamType = "source.task.failed"
 	}
-	eventData := map[string]any{"taskId": taskID, "attempt": task.Attempts, "status": resultStatus}
+	eventData := map[string]any{"taskId": taskID, "attempt": task.Attempts, "status": resultStatus, "taskType": task.TaskType}
 	if errorCode != "" {
 		eventData["errorCode"] = errorCode
 	}
@@ -534,8 +709,13 @@ func resultRejection(code string) *sourceapi.APIError {
 	return sourceapi.Error(http.StatusConflict, code, "result does not match the task's current lease")
 }
 
-func saveTaskResult(ctx context.Context, tx *sql.Tx, taskID string, attempt int, resultID, digest, rejection string, receipt sourceapi.TaskResultReceipt, nowMs int64) error {
-	encoded, err := json.Marshal(receipt)
+type taskResultReceiptRecord struct {
+	sourceapi.TaskResultReceipt
+	CandidateAcceptedCount int `json:"candidateAcceptedCount,omitempty"`
+}
+
+func saveTaskResult(ctx context.Context, tx *sql.Tx, taskID string, attempt int, resultID, digest, rejection string, receipt sourceapi.TaskResultReceipt, candidateAcceptedCount int, nowMs int64) error {
+	encoded, err := json.Marshal(taskResultReceiptRecord{TaskResultReceipt: receipt, CandidateAcceptedCount: candidateAcceptedCount})
 	if err != nil {
 		return err
 	}
@@ -643,6 +823,27 @@ func boolInt(value bool) int {
 		return 1
 	}
 	return 0
+}
+
+func requireCurrentBilibiliSession(ctx context.Context, tx *sql.Tx, principalID, sourceID, accountID string, sessionEpoch int64) error {
+	var currentEpoch int64
+	var mid string
+	if err := tx.QueryRowContext(ctx, `SELECT session_epoch, platform_mid FROM bilibili_browser_sessions WHERE principal_id = ? AND source_id = ? AND account_id = ?`, principalID, sourceID, accountID).Scan(&currentEpoch, &mid); err == sql.ErrNoRows {
+		return resultRejection("stale_lease")
+	} else if err != nil {
+		return err
+	}
+	if currentEpoch != sessionEpoch || mid == "0" {
+		return resultRejection("stale_lease")
+	}
+	account, err := readAccount(ctx, tx, principalID, sourceID, accountID)
+	if err != nil {
+		return err
+	}
+	if mid != account.PlatformAccountID {
+		return resultRejection("stale_lease")
+	}
+	return nil
 }
 
 func nullableString(value string) any {

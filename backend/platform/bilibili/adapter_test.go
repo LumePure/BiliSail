@@ -71,6 +71,55 @@ func TestNormalizeCandidatePreservesPublicFieldsWithoutCredentialMaterial(t *tes
 	}
 }
 
+func TestNormalizeCandidateSupportsEpidOnlyPGCAndStillRequiresVideoIdentity(t *testing.T) {
+	raw := json.RawMessage(`{"epid":8041123,"title":"Episode title","duration":241}`)
+	candidate, err := NormalizeCandidate(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if candidate.PlatformItemID != "ep8041123" || candidate.Kind != "bangumi" || candidate.URL != "https://www.bilibili.com/bangumi/play/ep8041123" {
+		t.Fatalf("PGC candidate = %#v", candidate)
+	}
+	if _, err := NormalizeCandidate(json.RawMessage(`{"title":"Video without a stable identity"}`)); err == nil {
+		t.Fatal("ordinary video without BV/aid identity was accepted")
+	}
+}
+
+func TestNormalizeCandidateRejectsZeroEpidAndUsesVideoIdentityWhenAvailable(t *testing.T) {
+	if _, err := NormalizeCandidate(json.RawMessage(`{"epid":0,"title":"Invalid episode"}`)); err == nil {
+		t.Fatal("zero episode ID produced a candidate")
+	}
+	candidate, err := NormalizeCandidate(json.RawMessage(`{"epid":0,"bvid":"BV1AbCdEfGhJ","title":"Video candidate"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if candidate.PlatformItemID != "BV1AbCdEfGhJ" || candidate.Kind != "video" || candidate.URL != "https://www.bilibili.com/video/BV1AbCdEfGhJ" {
+		t.Fatalf("invalid episode ID changed video identity: %#v", candidate)
+	}
+}
+
+func TestNormalizeCandidateRemovesCompleteAuthorizationAndCookieValues(t *testing.T) {
+	secret := "opaque-access-secret-0123456789"
+	raw, err := json.Marshal(map[string]any{
+		"bvid":  "BV1AbCdEfGhJ",
+		"title": "Authorization: Bearer " + secret,
+		"desc":  "Cookie: SESSDATA=" + secret + "; bili_jct=csrf-secret-67890",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate, err := NormalizeCandidate(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := candidate.Title + " " + candidate.Description + " " + string(candidate.Metadata)
+	for _, forbidden := range []string{secret, "Bearer " + secret, "csrf-secret-67890"} {
+		if strings.Contains(output, forbidden) {
+			t.Errorf("candidate contains complete credential %q: %s", forbidden, output)
+		}
+	}
+}
+
 func TestNormalizeEventKeepsBilibiliActionAndDropsUnapprovedFields(t *testing.T) {
 	secret := fmt.Sprintf("synthetic-cookie-%d", time.Now().UnixNano())
 	raw, err := json.Marshal(map[string]any{
@@ -105,6 +154,59 @@ func TestNormalizeEventKeepsBilibiliActionAndDropsUnapprovedFields(t *testing.T)
 		if strings.Contains(strings.ToLower(metadata), strings.ToLower(forbidden)) {
 			t.Errorf("event metadata contains %q: %s", forbidden, metadata)
 		}
+	}
+}
+
+func TestNormalizeEventExtractsProgressIdentityDurationsAndSeekFromValidHref(t *testing.T) {
+	raw := json.RawMessage(`{"event_id":"progress-1","source_platform":"bilibili","type":"progress","timestamp":1730000000123,"url":"https://www.bilibili.com/video/BV1AbCdEfGhJ?SESSDATA=secret&spm_id_from=feed","watch_seconds":23,"video_duration_seconds":120,"seek":true,"mid":"99999","metadata":{"mid":"88888"}}`)
+	event, err := NormalizeEvent(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata := string(event.Metadata)
+	for _, expected := range []string{`"platformItemId":"BV1AbCdEfGhJ"`, `"watchSeconds":23`, `"videoDurationSeconds":120`, `"seek":true`} {
+		if !strings.Contains(metadata, expected) {
+			t.Errorf("normalized progress missing %s: %s", expected, metadata)
+		}
+	}
+	for _, forbidden := range []string{"secret", "SESSDATA", "99999", "88888"} {
+		if strings.Contains(metadata, forbidden) {
+			t.Errorf("normalized progress retained %q: %s", forbidden, metadata)
+		}
+	}
+}
+
+func TestNormalizeEventExtractsStableIDFromClickHref(t *testing.T) {
+	event, err := NormalizeEvent(json.RawMessage(`{"event_id":"click-1","source_platform":"bilibili","type":"click","timestamp":1730000000123,"url":"https://www.bilibili.com/video/av12345?from=search"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(event.Metadata), `"platformItemId":"av12345"`) {
+		t.Fatalf("click href identity missing: %s", event.Metadata)
+	}
+}
+
+func TestNormalizeEventPreservesFractionalWatchDurations(t *testing.T) {
+	raw := json.RawMessage(`{"event_id":"progress-fractional","source_platform":"bilibili","type":"progress","timestamp":1730000000123,"url":"https://www.bilibili.com/video/BV1AbCdEfGhJ","watch_seconds":23.56,"video_duration_seconds":120.25}`)
+	event, err := NormalizeEvent(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata := string(event.Metadata)
+	for _, expected := range []string{`"watchSeconds":23.56`, `"videoDurationSeconds":120.25`} {
+		if !strings.Contains(metadata, expected) {
+			t.Errorf("normalized event is missing fractional duration %s: %s", expected, metadata)
+		}
+	}
+}
+
+func TestNormalizeCandidateRedactsShortBearerValues(t *testing.T) {
+	candidate, err := NormalizeCandidate(json.RawMessage(`{"bvid":"BV1AbCdEfGhJ","title":"Bearer abc"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(candidate.Title, "Bearer abc") || strings.Contains(candidate.Title, "abc") {
+		t.Fatalf("short bearer credential survived candidate normalization: %q", candidate.Title)
 	}
 }
 

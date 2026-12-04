@@ -12,6 +12,7 @@ import {
   bufferReady,
   claimBufferedEventsForFlush,
   completeInflightEvents,
+  discardLegacyBiliEvents,
   drainParkedEvents,
   enqueueEvent,
   enqueueEventWithDurableAck,
@@ -171,11 +172,21 @@ test("BEHAVIOR_EVENT keeps the message port alive and ACKs only after the mirror
 
 test("service-worker BEHAVIOR_EVENT listener returns the durable ACK keepalive", () => {
   const source = readFileSync(resolve("src", "background", "service-worker.ts"), "utf8");
-  const branch = source.split('if (message.action !== "BEHAVIOR_EVENT") return;', 2)[1]?.slice(0, 700);
+  assert.match(source, /return enqueueEventWithDurableAck\(event, sendResponse/);
+  const genericBranch = source.split("return enqueueEventWithDurableAck(event, sendResponse", 2)[0] ?? "";
+  assert.match(genericBranch, /event\?\.source_platform === "bilibili"/);
+});
 
-  assert.ok(branch);
-  assert.match(branch, /return enqueueEventWithDurableAck\(event, sendResponse/);
-  assert.match(branch, /void flushEvents\(\)/);
+test("runtime-stream falls back to pairing-only URL without claiming an unvalidated Bili scope", () => {
+  const source = readFileSync(resolve("src", "background", "service-worker.ts"), "utf8");
+  const start = source.indexOf("async function connectRuntimeStream");
+  const end = source.indexOf("function scheduleWsReconnect", start);
+  const body = source.slice(start, end);
+  assert.ok(start >= 0 && end > start);
+  assert.match(body, /const context = await getBiliRequestContext\(\)/);
+  assert.match(body, /if \(context\) \{[\s\S]*url\.searchParams\.set\("mid", context\.mid\)[\s\S]*url\.searchParams\.set\("epoch", String\(context\.epoch\)\)/);
+  assert.match(body, /socketBiliContext = context \? \{ \.\.\.context, pairingToken \} : null;/);
+  assert.match(body, /handleRuntimeEvent\(payload, socketBiliContext\)/);
 });
 
 test("BEHAVIOR_EVENT returns a stable failure ACK when its mirror cannot commit", async () => {
@@ -260,6 +271,29 @@ test("claimed HTTP batch remains durable inflight and keeps its event_id across 
     await bufferReady();
     const [retried] = await claimBufferedEventsForFlush();
     assert.equal(retried.event_id, claimed.event_id);
+  } finally {
+    stub.restore();
+    __resetBufferForTests();
+  }
+});
+
+test("legacy Bili rows without an account epoch are discarded before generic delivery", async () => {
+  const stub = installStorageStub();
+  __resetBufferForTests();
+  try {
+    const bili = makeEvent("view", "https://www.bilibili.com/video/BV1AB411c7mD");
+    const other = { ...makeEvent("view", "https://www.youtube.com/watch?v=abc"), source_platform: "youtube" };
+    stub.store.set(EVENT_BUFFER_KEY, [bili, other]);
+    stub.store.set(INFLIGHT_KEY, [bili]);
+    stub.store.set(PARKED_KEY, [{ parkedAt: Date.now(), event: bili }]);
+
+    await discardLegacyBiliEvents();
+
+    const remaining = stub.store.get(EVENT_BUFFER_KEY) as BehaviorEvent[];
+    assert.equal(remaining.length, 1);
+    assert.equal(remaining[0].source_platform, "youtube");
+    assert.deepEqual(stub.store.get(INFLIGHT_KEY), []);
+    assert.deepEqual(stub.store.get(PARKED_KEY), []);
   } finally {
     stub.restore();
     __resetBufferForTests();

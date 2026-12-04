@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:bili_api/bili_api.dart';
+import 'package:bilisail/bilisail_source/browser_login.dart';
+import 'package:bilisail/bilisail_source/data_adapter.dart';
+import 'package:bilisail/domain/request_cancellation.dart';
 import 'package:bilisail/core/network/api_requests.dart';
 import 'package:bilisail/core/platform/passport_web_login.dart';
 import 'package:bilisail/core/storage/credential_store.dart';
@@ -22,6 +25,19 @@ ApiHttpResponse _nav({bool signedIn = true}) => ApiHttpResponse(
       jsonEncode({
         'code': 0,
         'data': {'isLogin': signedIn, 'mid': 123, 'uname': 'Fixture user'},
+      }),
+    ),
+  ),
+  const {},
+);
+
+ApiHttpResponse _navWithMid(int mid) => ApiHttpResponse(
+  200,
+  Uint8List.fromList(
+    utf8.encode(
+      jsonEncode({
+        'code': 0,
+        'data': {'isLogin': true, 'mid': mid, 'uname': 'Fixture user'},
       }),
     ),
   ),
@@ -124,6 +140,34 @@ SessionRepository _repository(
 }
 
 void main() {
+  test(
+    'paired browser login rejects a changed nav MID before secure-store write',
+    () async {
+      final transport = _Transport()..handler = () async => _navWithMid(43);
+      final credentials = _Credentials();
+      final repository = _repository(transport, credentials);
+      final login = BiliSailBrowserLogin(
+        repository,
+        verifyCookies: (_, _) async => '42',
+      );
+
+      await expectLater(
+        login.importCookie(
+          account: BiliSailAccount.fromVerifiedMid('42'),
+          bytes: utf8.encode(
+            'SESSDATA=fixture; DedeUserID=42; bili_jct=fixture-csrf',
+          ),
+          cancellation: RequestCancellation(),
+        ),
+        throwsA(isA<BiliSailSourceFailure>()),
+      );
+
+      expect(transport.calls, 1);
+      expect(credentials.value, isNull);
+      expect(repository.current.isSignedIn, isFalse);
+    },
+  );
+
   test(
     'browser session preserves scope and expiry after nav and secure write',
     () async {

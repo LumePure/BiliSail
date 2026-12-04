@@ -35,7 +35,14 @@
 
 // .ts extension: see service-worker.ts for the node:test resolver rationale.
 import { apiUrl } from "../shared/backend-endpoint.ts";
-import { authenticatedFetch } from "../shared/auth.ts";
+import { authenticatedFetch, getSessionToken } from "../shared/auth.ts";
+import {
+  biliSessionHeaders,
+  getBiliRequestContext,
+  isSameBiliSession,
+  normalizeBiliMid,
+  type BiliRequestContext,
+} from "../shared/bili-session.ts";
 
 // Each automatic source retains its own retry cadence.
 const BILI_COOKIE_SYNC_ALARM = "openbiliclaw-cookie-sync-bili";
@@ -67,6 +74,7 @@ const COOKIE_SYNC_COOKIE_INVALID_RETRY_MINUTES = 60;
 
 /** Critical cookie names — without these, the backend can't call B 站 API. */
 const REQUIRED_COOKIE_NAMES = ["SESSDATA", "bili_jct", "DedeUserID"];
+const consumedBiliCookieRequests = new Map<string, number>();
 // Douyin's Web APIs are soft-failure heavy: bad / incomplete cookies
 // often still get HTTP 200 with empty data. Modern logged-in jars do not
 // always expose msToken, so we accept any session / passport signal and
@@ -301,7 +309,28 @@ async function readCookiesForDomains(
  * round trip.
  */
 export async function readBilibiliCookieHeader(): Promise<string | null> {
-  const cookies = await readCookiesForDomains(["bilibili.com"], REQUIRED_COOKIE_NAMES);
+  if (isSafariBuild()) return null;
+  const chromeApi = getChromeApi();
+  if (!chromeApi?.cookies?.getAll || !chromeApi.permissions?.contains) return null;
+  let permitted = false;
+  try {
+    permitted = await chromeApi.permissions.contains({
+      permissions: ["cookies"],
+      origins: ["*://*.bilibili.com/*"],
+    });
+  } catch {
+    return null;
+  }
+  if (!permitted) return null;
+  let siteCookies: chrome.cookies.Cookie[];
+  try {
+    // Restrict the browser query to cookies that would reach the Bili API host/path.
+    siteCookies = await chromeApi.cookies.getAll({ url: "https://api.bilibili.com/" });
+  } catch {
+    return null;
+  }
+  const cookies = filterCookiesForDomains(siteCookies, ["bilibili.com"])
+    .filter((cookie) => REQUIRED_COOKIE_NAMES.includes(cookie.name));
   const missing = REQUIRED_COOKIE_NAMES.filter(
     (required) => !cookies.some((cookie) => cookie.name === required),
   );
@@ -309,9 +338,10 @@ export async function readBilibiliCookieHeader(): Promise<string | null> {
     console.debug(`[openbiliclaw] Bilibili cookie sync skipped; missing: ${missing.join(", ")}`);
     return null;
   }
-  // Render in the standard Cookie-header form. Order doesn't matter
-  // to the B 站 API but we keep it stable for log readability.
-  return cookies
+  // Bili API import needs only the required account, CSRF and identity cookies.
+  return REQUIRED_COOKIE_NAMES
+    .map((required) => cookies.find((cookie) => cookie.name === required))
+    .filter((cookie): cookie is chrome.cookies.Cookie => cookie !== undefined)
     .map((c) => `${c.name}=${c.value}`)
     .join("; ");
 }
@@ -444,30 +474,52 @@ export async function readWeiboLoginState(): Promise<boolean> {
  * tick or hourly alarm will retry.
  */
 export async function syncBilibiliCookieToBackend(
-  source: string = "extension",
+  requestId: string,
+  expiresAtMs: number,
+  expectedContext: BiliRequestContext,
 ): Promise<boolean> {
-  if (source !== "runtime-stream-request") return false;
+  if (!requestId || !Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now()) return false;
+  for (const [id, expiry] of consumedBiliCookieRequests) {
+    if (expiry <= Date.now()) consumedBiliCookieRequests.delete(id);
+  }
+  if (consumedBiliCookieRequests.has(requestId)) return false;
+  consumedBiliCookieRequests.set(requestId, expiresAtMs);
+  if (!expectedContext.pairingToken) return false;
   try {
-    const endpoint = await apiUrl("/bilibili/cookie");
-    if (!["127.0.0.1", "localhost", "[::1]"].includes(new URL(endpoint).hostname)) {
+    if (!["127.0.0.1", "localhost", "[::1]"].includes(new URL(expectedContext.baseUrl).hostname)) {
       return false;
     }
-    const ready = await authenticatedFetch(endpoint, {
-      method: "GET", redirect: "error", signal: AbortSignal.timeout(5_000),
+    const currentContext = await getBiliRequestContext();
+    if (!isSameBiliSession(expectedContext, currentContext)) return false;
+    if (await getSessionToken() !== expectedContext.pairingToken) return false;
+    const endpoint = `${expectedContext.baseUrl}/bilibili/cookie`;
+    const headers = {
+      Authorization: `Bearer ${expectedContext.pairingToken}`,
+      ...biliSessionHeaders(expectedContext),
+      "X-Bili-Cookie-Request-ID": requestId,
+    };
+    const ready = await fetch(endpoint, {
+      method: "GET",
+      redirect: "error",
+      signal: AbortSignal.timeout(5_000),
+      headers,
     });
     if (ready.status !== 204) return false;
+    if (await getSessionToken() !== expectedContext.pairingToken) return false;
     const cookieHeader = await readBilibiliCookieHeader();
     if (!cookieHeader) return false;
-    const response = await authenticatedFetch(endpoint, {
+    const cookieMid = cookieHeader.match(/(?:^|;\s*)DedeUserID=(\d+)(?:;|$)/)?.[1];
+    if (normalizeBiliMid(cookieMid) !== expectedContext.mid) return false;
+    const checkedContext = await getBiliRequestContext();
+    if (!isSameBiliSession(expectedContext, checkedContext) ||
+        await getSessionToken() !== expectedContext.pairingToken ||
+        expiresAtMs <= Date.now()) return false;
+    const response = await fetch(endpoint, {
       method: "POST",
       redirect: "error",
       signal: AbortSignal.timeout(60_000),
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        cookie: cookieHeader,
-        source,
-        validate_with_bilibili: true,
-      }),
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ cookie: cookieHeader }),
     });
     if (!response.ok) return false;
     const result = (await response.json()) as { ok?: boolean; authenticated?: boolean };
@@ -946,10 +998,18 @@ export async function syncWeiboLoginStateToBackend(
  * Handle backend runtime-stream events that explicitly ask the extension
  * to push the current site cookie now.
  */
-export function handleCookieSyncRuntimeEvent(event: Record<string, unknown>): boolean {
+export function handleCookieSyncRuntimeEvent(
+  event: Record<string, unknown>,
+  fromBackgroundWebSocket = false,
+  runtimeContext: BiliRequestContext | null = null,
+): boolean {
   const eventType = String(event.type ?? "");
   if (eventType === "bilibili_cookie_sync_requested") {
-    void syncBilibiliCookieToBackend("runtime-stream-request");
+    const requestId = typeof event.request_id === "string" ? event.request_id : "";
+    const expiresAtMs = typeof event.expires_at_ms === "number" ? event.expires_at_ms : 0;
+    if (fromBackgroundWebSocket && runtimeContext && requestId) {
+      void syncBilibiliCookieToBackend(requestId, expiresAtMs, runtimeContext);
+    }
     return true;
   }
   if (eventType === "douyin_cookie_sync_requested") {

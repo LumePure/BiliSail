@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { __resetTokenStoreForTests, saveSession } from "../src/shared/token-store.ts";
 
 type Cookie = {
   name: string;
@@ -19,13 +20,20 @@ async function importCookieSync() {
   return import(`../src/background/cookie-sync.ts?case=${importCounter}`);
 }
 
+async function setBiliTestSession(token = "paired-session-token"): Promise<void> {
+  __resetTokenStoreForTests();
+  await saveSession({ token, expires_at: Date.now() / 1000 + 600 });
+}
+
 function installChromeMock(cookies: Cookie[]) {
   const listeners: CookieChangeListener[] = [];
   const alarms: Array<{ name: string; info: Record<string, number> }> = [];
+  const cookieQueries: Array<{ domain?: string; url?: string }> = [];
 
   globalThis.chrome = {
     cookies: {
-      getAll: async (details?: { domain?: string }) => {
+        getAll: async (details?: { domain?: string; url?: string }) => {
+          cookieQueries.push(details ?? {});
         const domain = details?.domain?.toLowerCase();
         if (!domain) return cookies;
         return cookies.filter((cookie) => {
@@ -39,6 +47,9 @@ function installChromeMock(cookies: Cookie[]) {
         },
       },
     },
+      permissions: {
+        contains: async () => true,
+      },
     alarms: {
       create: (name: string, info: Record<string, number>) => {
         alarms.push({ name, info });
@@ -46,31 +57,159 @@ function installChromeMock(cookies: Cookie[]) {
     },
   } as unknown as typeof chrome;
 
-  return { listeners, alarms };
+  return { listeners, alarms, cookieQueries };
 }
 
 test("Bilibili Cookie is only read for an opened local handoff", async () => {
   const { syncBilibiliCookieToBackend } = await importCookieSync();
-  installChromeMock([
+  const { cookieQueries } = installChromeMock([
     { name: "SESSDATA", value: "sess" },
     { name: "bili_jct", value: "csrf" },
     { name: "DedeUserID", value: "42" },
   ]);
-  const methods: string[] = [];
-  let ready = false;
-  globalThis.fetch = async (_, init) => {
-    methods.push(init?.method ?? "GET");
-    if (init?.method === "POST") {
+  await setBiliTestSession();
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  globalThis.fetch = async (input, init) => {
+    calls.push({ url: String(input), init });
+    if (String(input).startsWith("https://api.bilibili.com/")) {
+      return Response.json({ code: 0, data: { isLogin: true, mid: 42 } });
+    }
+    if (init?.method === "POST" && String(input).endsWith("/bilibili/cookie")) {
       return Response.json({ ok: true, authenticated: true });
     }
-    assert.equal(init?.body, undefined);
-    return new Response(null, { status: ready ? 204 : 503 });
+    return new Response(null, { status: 204 });
   };
-  assert.equal(await syncBilibiliCookieToBackend("startup"), false);
-  assert.equal(await syncBilibiliCookieToBackend("runtime-stream-request"), false);
-  ready = true;
-  assert.equal(await syncBilibiliCookieToBackend("runtime-stream-request"), true);
-  assert.deepEqual(methods, ["GET", "GET", "POST"]);
+  const context = { mid: "42", epoch: 1, baseUrl: "http://127.0.0.1:8420/api", pairingToken: "paired-session-token" };
+  assert.equal(await syncBilibiliCookieToBackend("cookie-request-1", Date.now() + 60_000, context), true);
+  assert.equal(await syncBilibiliCookieToBackend("cookie-request-1", Date.now() + 60_000, context), false);
+  const cookieCalls = calls.filter((call) => call.url.endsWith("/bilibili/cookie"));
+  assert.deepEqual(cookieCalls.map((call) => call.init?.method), ["GET", "POST"]);
+  for (const call of cookieCalls) {
+    const headers = new Headers(call.init?.headers);
+    assert.equal(headers.get("authorization"), "Bearer paired-session-token");
+    assert.equal(headers.get("x-bili-cookie-request-id"), "cookie-request-1");
+  }
+  assert.deepEqual(cookieQueries, [{ url: "https://api.bilibili.com/" }]);
+});
+
+test("Bilibili handoff reads and sends only API-required Bilibili cookies", async () => {
+  const { syncBilibiliCookieToBackend } = await importCookieSync();
+  installChromeMock([
+    { name: "SESSDATA", value: "sess", domain: ".bilibili.com" },
+    { name: "bili_jct", value: "csrf", domain: ".bilibili.com" },
+    { name: "DedeUserID", value: "42", domain: ".bilibili.com" },
+    { name: "buvid3", value: "device", domain: ".bilibili.com" },
+    { name: "sessionid", value: "other-platform-secret", domain: ".douyin.com" },
+  ]);
+  await setBiliTestSession();
+  const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  globalThis.fetch = async (url, init) => {
+    if (String(url).startsWith("https://api.bilibili.com/")) {
+      return Response.json({ code: 0, data: { isLogin: true, mid: 42 } });
+    }
+    calls.push({
+      url: String(url),
+      body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+    });
+    if (String(url).endsWith("/bilibili/session") || init?.method === "GET") {
+      return new Response(null, { status: 204 });
+    }
+    return Response.json({ ok: true, authenticated: true });
+  };
+
+  await syncBilibiliCookieToBackend(
+    "cookie-request-2",
+    Date.now() + 60_000,
+    { mid: "42", epoch: 1, baseUrl: "http://127.0.0.1:8420/api", pairingToken: "paired-session-token" },
+  );
+  const upload = calls.find((call) => call.body.cookie);
+  assert.equal(upload?.body.cookie, "SESSDATA=sess; bili_jct=csrf; DedeUserID=42");
+  assert.doesNotMatch(JSON.stringify(calls), /device|other-platform-secret/);
+});
+
+test("Bilibili cookie wake requires a fresh background WebSocket Bili context", async () => {
+  const { handleCookieSyncRuntimeEvent } = await importCookieSync();
+  let cookieReads = 0;
+  installChromeMock([
+    { name: "SESSDATA", value: "sess", domain: ".bilibili.com" },
+    { name: "bili_jct", value: "csrf", domain: ".bilibili.com" },
+    { name: "DedeUserID", value: "42", domain: ".bilibili.com" },
+  ]);
+  chrome.cookies.getAll = async () => {
+    cookieReads += 1;
+    return [];
+  };
+  globalThis.fetch = async () => {
+    throw new Error("a non-WebSocket wake must not make requests");
+  };
+
+  const wake = {
+    type: "bilibili_cookie_sync_requested",
+    request_id: "cookie-request-direct",
+    expires_at_ms: Date.now() + 60_000,
+  };
+  assert.equal(handleCookieSyncRuntimeEvent(wake, false, {
+    mid: "42", epoch: 1, baseUrl: "http://127.0.0.1:8420/api", pairingToken: "paired-session-token",
+  }), true);
+  assert.equal(handleCookieSyncRuntimeEvent({ ...wake, request_id: "cookie-request-no-nav" }, true, null), true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(cookieReads, 0);
+});
+
+test("Bilibili Cookie handoff rejects a jar whose DedeUserID changed after the wake", async () => {
+  const { syncBilibiliCookieToBackend } = await importCookieSync();
+  installChromeMock([
+    { name: "SESSDATA", value: "new-session", domain: ".bilibili.com" },
+    { name: "bili_jct", value: "csrf", domain: ".bilibili.com" },
+    { name: "DedeUserID", value: "84", domain: ".bilibili.com" },
+  ]);
+  await setBiliTestSession();
+  const cookieMethods: string[] = [];
+  globalThis.fetch = async (url, init) => {
+    if (String(url).startsWith("https://api.bilibili.com/")) {
+      return Response.json({ code: 0, data: { isLogin: true, mid: 42 } });
+    }
+    if (String(url).endsWith("/bilibili/cookie")) cookieMethods.push(init?.method ?? "GET");
+    return new Response(null, { status: 204 });
+  };
+  assert.equal(await syncBilibiliCookieToBackend(
+    "cookie-request-account-race",
+    Date.now() + 60_000,
+    { mid: "42", epoch: 1, baseUrl: "http://127.0.0.1:8420/api", pairingToken: "paired-session-token" },
+  ), false);
+  assert.deepEqual(cookieMethods, ["GET"]);
+});
+
+test("Bilibili handoff stops before cookie access if the paired bearer changes after availability", async () => {
+  const { syncBilibiliCookieToBackend } = await importCookieSync();
+  installChromeMock([
+    { name: "SESSDATA", value: "sess", domain: ".bilibili.com" },
+    { name: "bili_jct", value: "csrf", domain: ".bilibili.com" },
+    { name: "DedeUserID", value: "42", domain: ".bilibili.com" },
+  ]);
+  await setBiliTestSession();
+  let cookieReads = 0;
+  chrome.cookies.getAll = async () => {
+    cookieReads += 1;
+    return [];
+  };
+  const methods: string[] = [];
+  globalThis.fetch = async (url, init) => {
+    if (String(url).startsWith("https://api.bilibili.com/")) {
+      return Response.json({ code: 0, data: { isLogin: true, mid: 42 } });
+    }
+    if (String(url).endsWith("/bilibili/session")) return new Response(null, { status: 204 });
+    methods.push(init?.method ?? "GET");
+    await setBiliTestSession("replacement-paired-session");
+    return new Response(null, { status: 204 });
+  };
+  assert.equal(await syncBilibiliCookieToBackend(
+    "cookie-request-session-race",
+    Date.now() + 60_000,
+    { mid: "42", epoch: 1, baseUrl: "http://127.0.0.1:8420/api", pairingToken: "paired-session-token" },
+  ), false);
+  assert.deepEqual(methods, ["GET"]);
+  assert.equal(cookieReads, 0);
 });
 
 test("startCookieSync registers cookie listener only once", async () => {
@@ -304,8 +443,16 @@ test("cookie sync runtime event posts the current bilibili cookie immediately", 
     { name: "bili_jct", value: "csrf" },
     { name: "DedeUserID", value: "42" },
   ]);
+  await setBiliTestSession();
   const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
   globalThis.fetch = async (url, init) => {
+    if (String(url).startsWith("https://api.bilibili.com/")) {
+      return Response.json({ code: 0, data: { isLogin: true, mid: 42 } });
+    }
+    if (String(url).endsWith("/bilibili/session")) {
+      assert.equal(init?.method, "POST");
+      return new Response(null, { status: 204 });
+    }
     if (init?.method === "GET") {
       assert.equal(String(url), "http://127.0.0.1:8420/api/bilibili/cookie");
       assert.equal(init.body, undefined);
@@ -320,7 +467,13 @@ test("cookie sync runtime event posts the current bilibili cookie immediately", 
 
   const handled = handleCookieSyncRuntimeEvent({
     type: "bilibili_cookie_sync_requested",
-    reason: "missing_cookie",
+    request_id: "cookie-request-3",
+    expires_at_ms: Date.now() + 60_000,
+  }, true, {
+    mid: "42",
+    epoch: 1,
+    baseUrl: "http://127.0.0.1:8420/api",
+    pairingToken: "paired-session-token",
   });
   await new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -329,8 +482,6 @@ test("cookie sync runtime event posts the current bilibili cookie immediately", 
   assert.equal(calls[0].url, "http://127.0.0.1:8420/api/bilibili/cookie");
   assert.deepEqual(calls[0].body, {
     cookie: "SESSDATA=sess; bili_jct=csrf; DedeUserID=42",
-    source: "runtime-stream-request",
-    validate_with_bilibili: true,
   });
 });
 
@@ -1086,213 +1237,25 @@ test("cookieDomainMatchesSite accepts bare, dotted, and subdomain cookie domains
   assert.equal(cookieDomainMatchesSite("www.weibo.cn", "weibo.cn"), true);
 });
 
-test("readBilibiliCookieHeader reads subdomain cookies even when Safari domain filter is exact", async () => {
-  const { readBilibiliCookieHeader } = await importCookieSync();
-  // Simulate Safari's exact-domain cookies.getAll({domain}) semantics: a
-  // domain-filtered call for "bilibili.com" would only return cookies whose
-  // domain equals "bilibili.com", missing the real .bilibili.com session jar.
-  globalThis.chrome = {
-    cookies: {
-      getAll: async (details?: { domain?: string }) => {
-        if (!details?.domain) {
-          return [
-            { name: "SESSDATA", value: "sess", domain: ".bilibili.com" },
-            { name: "bili_jct", value: "csrf", domain: ".bilibili.com" },
-            { name: "DedeUserID", value: "42", domain: ".bilibili.com" },
-            { name: "buvid3", value: "anonymous", domain: "www.bilibili.com" },
-            { name: "SESSDATA", value: "sess", domain: "bilibili.com" },
-            { name: "bili_jct", value: "csrf", domain: "bilibili.com" },
-            { name: "DedeUserID", value: "42", domain: "bilibili.com" },
-          ];
-        }
-        return [];
-      },
-    },
-  } as unknown as typeof chrome;
-  const header = await readBilibiliCookieHeader();
-  assert.ok(header);
-  assert.match(header, /SESSDATA=sess/);
-  assert.match(header, /bili_jct=csrf/);
-  assert.match(header, /DedeUserID=42/);
-});
-
-test("readBilibiliCookieHeader finds a complete Safari store when the default store is anonymous", async (t) => {
+test("Safari Bilibili pairing does not read cookies", async (t) => {
   const buildGlobals = globalThis as typeof globalThis & { __OBC_BROWSER_TARGET__?: string };
   buildGlobals.__OBC_BROWSER_TARGET__ = "safari";
   t.after(() => {
     delete buildGlobals.__OBC_BROWSER_TARGET__;
   });
   const { readBilibiliCookieHeader } = await importCookieSync();
+  let cookieReads = 0;
   globalThis.chrome = {
     cookies: {
-      getAll: async (details?: { storeId?: string }) => {
-        if (!details?.storeId) {
-          return [{ name: "buvid3", value: "anonymous", domain: ".bilibili.com" }];
-        }
-        if (details.storeId === "persistent-1") {
-          throw new Error("Safari could not read one cookie store");
-        }
-        if (details.storeId === "persistent-2") {
-          return [
-            { name: "SESSDATA", value: "sess", domain: ".bilibili.com" },
-            { name: "bili_jct", value: "csrf", domain: ".bilibili.com" },
-            { name: "DedeUserID", value: "42", domain: ".bilibili.com" },
-          ];
-        }
+      getAll: async () => {
+        cookieReads += 1;
         return [];
-      },
-      getAllCookieStores: async () => [
-        { id: "persistent-1", tabIds: [] },
-        { id: "persistent-2", tabIds: [] },
-      ],
-    },
-  } as unknown as typeof chrome;
-
-  assert.equal(
-    await readBilibiliCookieHeader(),
-    "SESSDATA=sess; bili_jct=csrf; DedeUserID=42",
-  );
-});
-
-test("readBilibiliCookieHeader keeps a complete default store without enumerating others", async (t) => {
-  const buildGlobals = globalThis as typeof globalThis & { __OBC_BROWSER_TARGET__?: string };
-  buildGlobals.__OBC_BROWSER_TARGET__ = "safari";
-  t.after(() => {
-    delete buildGlobals.__OBC_BROWSER_TARGET__;
-  });
-  const { readBilibiliCookieHeader } = await importCookieSync();
-  let storeEnumerations = 0;
-  globalThis.chrome = {
-    cookies: {
-      getAll: async () => [
-        { name: "SESSDATA", value: "sess", domain: ".bilibili.com" },
-        { name: "bili_jct", value: "csrf", domain: ".bilibili.com" },
-        { name: "DedeUserID", value: "42", domain: ".bilibili.com" },
-      ],
-      getAllCookieStores: async () => {
-        storeEnumerations += 1;
-        return [];
-      },
-    },
-  } as unknown as typeof chrome;
-
-  assert.equal(
-    await readBilibiliCookieHeader(),
-    "SESSDATA=sess; bili_jct=csrf; DedeUserID=42",
-  );
-  assert.equal(storeEnumerations, 0);
-});
-
-test("readBilibiliCookieHeader does not combine partial cookies from different stores", async (t) => {
-  const buildGlobals = globalThis as typeof globalThis & { __OBC_BROWSER_TARGET__?: string };
-  buildGlobals.__OBC_BROWSER_TARGET__ = "safari";
-  t.after(() => {
-    delete buildGlobals.__OBC_BROWSER_TARGET__;
-  });
-  const { readBilibiliCookieHeader } = await importCookieSync();
-  globalThis.chrome = {
-    cookies: {
-      getAll: async (details?: { storeId?: string }) => {
-        if (details?.storeId === "persistent-1") {
-          return [{ name: "SESSDATA", value: "sess", domain: ".bilibili.com" }];
-        }
-        if (details?.storeId === "persistent-2") {
-          return [
-            { name: "bili_jct", value: "csrf", domain: ".bilibili.com" },
-            { name: "DedeUserID", value: "42", domain: ".bilibili.com" },
-          ];
-        }
-        return [];
-      },
-      getAllCookieStores: async () => [
-        { id: "persistent-1", tabIds: [] },
-        { id: "persistent-2", tabIds: [] },
-      ],
-    },
-  } as unknown as typeof chrome;
-
-  assert.equal(await readBilibiliCookieHeader(), null);
-});
-
-test("readBilibiliCookieHeader does not enumerate other stores outside Safari builds", async (t) => {
-  const buildGlobals = globalThis as typeof globalThis & { __OBC_BROWSER_TARGET__?: string };
-  buildGlobals.__OBC_BROWSER_TARGET__ = "chrome";
-  t.after(() => {
-    delete buildGlobals.__OBC_BROWSER_TARGET__;
-  });
-  const { readBilibiliCookieHeader } = await importCookieSync();
-  let storeEnumerations = 0;
-  globalThis.chrome = {
-    cookies: {
-      getAll: async () => [{ name: "buvid3", value: "anonymous", domain: ".bilibili.com" }],
-      getAllCookieStores: async () => {
-        storeEnumerations += 1;
-        return [{ id: "container-1", tabIds: [] }];
       },
     },
   } as unknown as typeof chrome;
 
   assert.equal(await readBilibiliCookieHeader(), null);
-  assert.equal(storeEnumerations, 0);
-});
-
-test("readBilibiliCookieHeader rejects ambiguous multiple complete Safari stores", async (t) => {
-  const buildGlobals = globalThis as typeof globalThis & { __OBC_BROWSER_TARGET__?: string };
-  buildGlobals.__OBC_BROWSER_TARGET__ = "safari";
-  t.after(() => {
-    delete buildGlobals.__OBC_BROWSER_TARGET__;
-  });
-  const { readBilibiliCookieHeader } = await importCookieSync();
-  globalThis.chrome = {
-    cookies: {
-      getAll: async (details?: { storeId?: string }) => {
-        if (!details?.storeId) return [];
-        return [
-          { name: "SESSDATA", value: `sess-${details.storeId}`, domain: ".bilibili.com" },
-          { name: "bili_jct", value: "csrf", domain: ".bilibili.com" },
-          { name: "DedeUserID", value: "42", domain: ".bilibili.com" },
-        ];
-      },
-      getAllCookieStores: async () => [
-        { id: "persistent-1", tabIds: [] },
-        { id: "persistent-2", tabIds: [] },
-      ],
-    },
-  } as unknown as typeof chrome;
-
-  assert.equal(await readBilibiliCookieHeader(), null);
-});
-
-test("readBilibiliCookieHeader applies the domain fallback inside a Safari store", async (t) => {
-  const buildGlobals = globalThis as typeof globalThis & { __OBC_BROWSER_TARGET__?: string };
-  buildGlobals.__OBC_BROWSER_TARGET__ = "safari";
-  t.after(() => {
-    delete buildGlobals.__OBC_BROWSER_TARGET__;
-  });
-  const { readBilibiliCookieHeader } = await importCookieSync();
-  globalThis.chrome = {
-    cookies: {
-      getAll: async (details?: { domain?: string; storeId?: string }) => {
-        if (!details?.domain) {
-          throw new Error("Safari rejects unfiltered getAll");
-        }
-        if (details.storeId === "persistent-2" && details.domain === "bilibili.com") {
-          return [
-            { name: "SESSDATA", value: "sess", domain: ".bilibili.com" },
-            { name: "bili_jct", value: "csrf", domain: ".bilibili.com" },
-            { name: "DedeUserID", value: "42", domain: ".bilibili.com" },
-          ];
-        }
-        return [];
-      },
-      getAllCookieStores: async () => [{ id: "persistent-2", tabIds: [] }],
-    },
-  } as unknown as typeof chrome;
-
-  assert.equal(
-    await readBilibiliCookieHeader(),
-    "SESSDATA=sess; bili_jct=csrf; DedeUserID=42",
-  );
+  assert.equal(cookieReads, 0);
 });
 
 test("readCookiesForDomains falls back to per-domain getAll when unfiltered getAll throws", async () => {

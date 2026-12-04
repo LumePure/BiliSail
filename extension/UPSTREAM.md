@@ -6,4 +6,6 @@
 
 使用 Node.js 24，在本目录运行 `npm ci` 后运行 `npm run build`（Chrome/Edge）、`npm run build:firefox` 或 `npm run build:safari`。加载 Chrome/Edge 未打包扩展时选本目录；Firefox 临时加载选 `dist-firefox/manifest.json`；Safari 的 `dist-safari/` 还需在 macOS 上转换给 Xcode。配对和服务接入看[旧协议桥接](../backend/docs/extension-boundary.md)。
 
+Safari 构建与 Xcode 转换不代表配对可用：当前本机桥接依赖 `Origin` 配对，Safari 的 Origin 配对尚不支持，不能据打包成功宣称 Safari 已配对或可连接服务。
+
 本分支的扩展登录导入仅在 BiliSail 主动打开本机交接窗口时读取和发送 B 站 Cookie。其他内容平台的扩展代码保留，Go 接收端在本阶段只接 B 站。`npm test` 还包含依赖 OpenBiliClaw 独立页面、Python 后端及发布工作流的上游测试；这些外部原件未随扩展引入。

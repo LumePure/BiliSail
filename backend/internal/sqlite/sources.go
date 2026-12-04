@@ -168,20 +168,10 @@ func (s *Store) UpsertAccount(ctx context.Context, principalID, sourceID, accoun
 }
 
 func (s *Store) IngestCandidates(ctx context.Context, principalID, sourceID, accountID string, batch sourceapi.CandidateBatch, nowMs int64) (sourceapi.BatchReceipt, error) {
-	batch.Items = append([]sourceapi.CandidateInput(nil), batch.Items...)
-	for i := range batch.Items {
-		switch batch.Items[i].Visibility {
-		case "":
-			batch.Items[i].Visibility = "private"
-		case "private", "public":
-		default:
-			return sourceapi.BatchReceipt{}, sourceapi.Error(http.StatusBadRequest, "invalid_visibility", "visibility must be public or private")
-		}
-		metadata, err := sourceapi.NormalizeJSONObject(batch.Items[i].Metadata)
-		if err != nil {
-			return sourceapi.BatchReceipt{}, sourceapi.Error(http.StatusBadRequest, "invalid_metadata", "candidate metadata must be a JSON object without credential fields")
-		}
-		batch.Items[i].Metadata = metadata
+	var err error
+	batch.Items, err = normalizeCandidateItems(batch.Items)
+	if err != nil {
+		return sourceapi.BatchReceipt{}, err
 	}
 	requestHash, err := fingerprint(batch)
 	if err != nil {
@@ -258,6 +248,63 @@ func (s *Store) IngestCandidates(ctx context.Context, principalID, sourceID, acc
 	return receipt, nil
 }
 
+func normalizeCandidateItems(items []sourceapi.CandidateInput) ([]sourceapi.CandidateInput, error) {
+	normalized := append([]sourceapi.CandidateInput(nil), items...)
+	for i := range normalized {
+		switch normalized[i].Visibility {
+		case "":
+			normalized[i].Visibility = "private"
+		case "private", "public":
+		default:
+			return nil, sourceapi.Error(http.StatusBadRequest, "invalid_visibility", "visibility must be public or private")
+		}
+		metadata, err := sourceapi.NormalizeJSONObject(normalized[i].Metadata)
+		if err != nil {
+			return nil, sourceapi.Error(http.StatusBadRequest, "invalid_metadata", "candidate metadata must be a JSON object without credential fields")
+		}
+		normalized[i].Metadata = metadata
+	}
+	return normalized, nil
+}
+
+func upsertCandidatesTx(ctx context.Context, tx *sql.Tx, principalID, sourceID, accountID string, items []sourceapi.CandidateInput, nowMs int64) (sourceapi.BatchReceipt, error) {
+	receipt := sourceapi.BatchReceipt{ItemIDs: make([]string, 0, len(items))}
+	for _, item := range items {
+		candidateID := sourceID + ":" + item.PlatformItemID
+		var exists int
+		err := tx.QueryRowContext(ctx, `
+			SELECT 1 FROM candidates WHERE principal_id = ? AND source_id = ? AND account_id = ? AND candidate_id = ?`,
+			principalID, sourceID, accountID, candidateID).Scan(&exists)
+		if err == nil {
+			receipt.DuplicateCount++
+		} else if err == sql.ErrNoRows {
+			receipt.AcceptedCount++
+		} else {
+			return sourceapi.BatchReceipt{}, err
+		}
+		var publishedAt any
+		if item.PublishedAtMs != nil {
+			publishedAt = *item.PublishedAtMs
+		}
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO candidates (
+				principal_id, source_id, account_id, candidate_id, platform_item_id,
+				kind, visibility, url, title, description, published_at_ms, metadata_json, received_at_ms
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(principal_id, source_id, account_id, candidate_id) DO UPDATE SET
+				kind = excluded.kind, visibility = excluded.visibility, url = excluded.url, title = excluded.title,
+				description = excluded.description, published_at_ms = excluded.published_at_ms,
+				metadata_json = excluded.metadata_json, received_at_ms = excluded.received_at_ms`,
+			principalID, sourceID, accountID, candidateID, item.PlatformItemID,
+			item.Kind, item.Visibility, item.URL, item.Title, item.Description, publishedAt, string(item.Metadata), nowMs)
+		if err != nil {
+			return sourceapi.BatchReceipt{}, err
+		}
+		receipt.ItemIDs = append(receipt.ItemIDs, candidateID)
+	}
+	return receipt, nil
+}
+
 func (s *Store) ListCandidates(ctx context.Context, principalID, sourceID, accountID, after string, limit int) (sourceapi.CandidatePage, error) {
 	if _, err := readAccount(ctx, s.db, principalID, sourceID, accountID); err != nil {
 		return sourceapi.CandidatePage{}, err
@@ -300,6 +347,17 @@ func (s *Store) ListCandidates(ctx context.Context, principalID, sourceID, accou
 }
 
 func (s *Store) IngestEvents(ctx context.Context, principalID, sourceID, accountID string, batch sourceapi.EventBatch, nowMs int64) (sourceapi.BatchReceipt, error) {
+	return s.ingestEvents(ctx, principalID, sourceID, accountID, batch, 0, nowMs)
+}
+
+func (s *Store) IngestExtensionEventsForSession(ctx context.Context, principalID, sourceID, accountID string, sessionEpoch int64, batch sourceapi.EventBatch, nowMs int64) (sourceapi.BatchReceipt, error) {
+	if sessionEpoch <= 0 {
+		return sourceapi.BatchReceipt{}, sourceapi.Error(http.StatusBadRequest, "invalid_session_epoch", "extension event batch requires a positive session epoch")
+	}
+	return s.ingestEvents(ctx, principalID, sourceID, accountID, batch, sessionEpoch, nowMs)
+}
+
+func (s *Store) ingestEvents(ctx context.Context, principalID, sourceID, accountID string, batch sourceapi.EventBatch, sessionEpoch, nowMs int64) (sourceapi.BatchReceipt, error) {
 	batch.Items = append([]sourceapi.EventInput(nil), batch.Items...)
 	for i := range batch.Items {
 		metadata, err := sourceapi.NormalizeJSONObject(batch.Items[i].Metadata)
@@ -319,6 +377,11 @@ func (s *Store) IngestEvents(ctx context.Context, principalID, sourceID, account
 	defer tx.Rollback()
 	if _, err := readAccount(ctx, tx, principalID, sourceID, accountID); err != nil {
 		return sourceapi.BatchReceipt{}, err
+	}
+	if sessionEpoch > 0 {
+		if err := requireCurrentBilibiliSession(ctx, tx, principalID, sourceID, accountID, sessionEpoch); err != nil {
+			return sourceapi.BatchReceipt{}, err
+		}
 	}
 	if receipt, found, err := readIdempotentReceipt(ctx, tx, principalID, sourceID, accountID, "events", batch.IdempotencyKey, requestHash); err != nil {
 		return sourceapi.BatchReceipt{}, err
