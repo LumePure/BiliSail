@@ -34,16 +34,10 @@ func probeTTL(kind string) int64 {
 // promotion can disappear when supporting evidence is retracted.
 func (p Probe) Observe(facts []Evidence, now int64) Probe {
 	current := p.At(now)
-	if p.Status != "active" && p.Status != "deferred" {
-		return current
-	}
-	if p.Status == "deferred" && now < p.UntilMs {
+	if p.Status != "active" {
 		return current
 	}
 	start, end := p.ObservationStartMs, p.UntilMs
-	if p.Status == "deferred" {
-		start, end = p.UntilMs, p.UntilMs+probeTTL(p.Kind)
-	}
 	ids := make([]string, 0, 3)
 	current.EvidenceIDs = nil
 	for _, e := range facts {
@@ -72,14 +66,35 @@ func (p Probe) Observe(facts []Evidence, now int64) Probe {
 }
 func (p Probe) At(now int64) Probe {
 	if p.Status == "deferred" && now >= p.UntilMs {
-		p.Status = "active"
-		p.UntilMs += probeTTL(p.Kind)
+		return p.activate(now)
 	}
 	if p.Status == "active" && now >= p.UntilMs {
 		p.Status = "expired"
 		p.UntilMs += 7 * DayMs
 	}
 	return p
+}
+
+func (p Probe) activate(now int64) Probe {
+	p.Status, p.UntilMs = "active", now+probeTTL(p.Kind)
+	p.ObservationStartMs = now
+	p.EvidenceIDs = nil
+	return p
+}
+
+// ResumeDeferredProbes opens one persistent window on observation, not at the
+// elapsed snooze deadline. Existing facts cannot promote the renewed probe.
+func (s *State) ResumeDeferredProbes(now, latestLedgerID int64) []string {
+	var resumed []string
+	for i, p := range s.Probes {
+		if p.Status == "deferred" && now >= p.UntilMs {
+			p = p.activate(now)
+			p.AfterLedgerID = latestLedgerID
+			s.Probes[i] = p
+			resumed = append(resumed, p.ID)
+		}
+	}
+	return resumed
 }
 func (p Probe) Polarity() string {
 	if p.Kind == "avoidance" {
@@ -103,9 +118,7 @@ func (p Probe) Act(action string, now int64) (Probe, error) {
 			p.Status, p.UntilMs = "expired", now+30*DayMs
 		}
 	case action == "restore" && (p.Status == "expired" || p.Status == "rejected" || p.Status == "deferred"):
-		p.Status, p.UntilMs = "active", now+probeTTL(p.Kind)
-		p.ObservationStartMs = now
-		p.EvidenceIDs = nil
+		p = p.activate(now)
 	default:
 		return p, errors.New("action is not available for the current probe status")
 	}

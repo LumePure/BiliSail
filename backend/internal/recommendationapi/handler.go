@@ -267,6 +267,10 @@ func authorized(auth sourceapi.Authenticator, status int, run action) http.Handl
 			respondError(w, sourceapi.Error(401, "unauthenticated", "valid bearer token is required"))
 			return
 		}
+		if err := rec.RequireProfileAccess(p); err != nil {
+			respondError(w, err)
+			return
+		}
 		data, err := run(w, request{r.WithContext(ctx), p, profile.Scope{Principal: p.ID, Source: r.PathValue("source"), Account: r.PathValue("account")}})
 		if err != nil {
 			respondError(w, err)

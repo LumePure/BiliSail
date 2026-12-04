@@ -37,6 +37,7 @@ type Run struct {
 	DirectorStrategy string    `json:"directorStrategy,omitempty"`
 	ShadowOrder      []string  `json:"shadowOrder,omitempty"`
 	DecisionOrder    []string  `json:"decisionOrder,omitempty"`
+	ShadowError      string    `json:"shadowError,omitempty"` // safe provider error code; baseline used
 }
 type Reason struct {
 	Code   string `json:"code"`
@@ -65,6 +66,8 @@ type Store interface {
 type Tx interface {
 	LoadProfile(context.Context, profile.Scope) (profile.State, int64, error)
 	SaveProfile(context.Context, profile.Scope, profile.State, int64) error
+	SourceReplay(context.Context, profile.Scope) (after, through int64, err error)
+	SaveSourceReplay(context.Context, profile.Scope, int64) error
 	AppendEvent(context.Context, profile.Scope, profile.Evidence) error
 	RetractEvent(context.Context, profile.Scope, int64, int64) error
 	Evidence(context.Context, profile.Scope, int64, int) ([]profile.Evidence, error)

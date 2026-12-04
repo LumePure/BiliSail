@@ -2,6 +2,8 @@ package recommendation
 
 import (
 	"context"
+	"net/http"
+	"reflect"
 	"slices"
 
 	"github.com/CKopoer/BiliSail/backend/internal/profile"
@@ -11,31 +13,46 @@ import (
 // GenerateProbes proposes one adjacent interest and one possible avoidance.
 // It only uses this account's candidate metadata and revisable evidence.
 func (s *Service) GenerateProbes(ctx context.Context, p sourceapi.Principal, scope profile.Scope) (profile.View, error) {
-	if err := s.authorize(ctx, p, scope); err != nil {
+	if err := s.prepare(ctx, p, scope); err != nil {
 		return profile.View{}, err
 	}
-	var pool []sourceapi.Candidate
-	err := s.scanCandidates(ctx, scope, func(item sourceapi.Candidate) error {
-		pool = append(pool, item)
-		return nil
+	now := s.now().UnixMilli()
+	var basis accountSnapshot
+	err := s.store.LearningTx(ctx, func(tx Tx) error {
+		var err error
+		basis, err = readSnapshot(ctx, tx, scope, now)
+		return err
 	})
 	if err != nil {
 		return profile.View{}, err
 	}
+	probes, err := s.proposeFromEvidence(ctx, scope, basis, now)
+	if err != nil {
+		return profile.View{}, err
+	}
+	if len(probes) == 0 {
+		return basis.view, nil
+	}
 	return s.changeProfile(ctx, p, scope, func(snapshot *accountSnapshot, now int64) error {
-		for _, probe := range proposeFromEvidence(pool, snapshot, now) {
+		// The source scan runs outside the transaction. Do not commit hypotheses
+		// made from an earlier profile or evidence if they changed during the scan.
+		if !reflect.DeepEqual(basis.state, snapshot.state) || !sameEvidence(basis, snapshot) {
+			return conflict("profile_changed", "profile changed during probe generation; retry")
+		}
+		for _, proposal := range probes {
 			id, err := randomID()
 			if err != nil {
 				return err
 			}
-			probe.ID = id
+			probe := profile.NewProbe(id, proposal.Topic, proposal.Kind, now)
+			probe.BasisIDs = proposal.BasisIDs
 			probe.AfterLedgerID = latestEvidence(snapshot.evidence)
 			snapshot.state.Probes = append(snapshot.state.Probes, probe)
 		}
 		return nil
 	})
 }
-func proposeFromEvidence(pool []sourceapi.Candidate, snapshot *accountSnapshot, now int64) []profile.Probe {
+func (s *Service) proposeFromEvidence(ctx context.Context, scope profile.Scope, snapshot accountSnapshot, now int64) ([]profile.Probe, error) {
 	var result []profile.Probe
 	// Don't keep creating parallel unanswered hypotheses of the same kind.
 	busy := map[string]bool{}
@@ -44,23 +61,41 @@ func proposeFromEvidence(pool []sourceapi.Candidate, snapshot *accountSnapshot, 
 			busy[p.Kind] = true
 		}
 	}
+	// Rejection is a durable decision about automatic proposals. Manual
+	// proposals still use the existing finite cooldown; restore keeps its ID.
+	blockedTopics := make(map[string]bool, len(snapshot.state.Corrections))
+	for topic := range snapshot.state.Corrections {
+		blockedTopics[topic] = true
+	}
+	for _, p := range snapshot.state.Probes {
+		if p.Status == "rejected" || p.BlocksNew(now) {
+			blockedTopics[p.Topic] = true
+		}
+	}
 	refs := make(map[string][]string, len(snapshot.view.Awareness))
 	known := make(map[string]profile.Topic, len(snapshot.view.Interests))
 	for _, a := range snapshot.view.Awareness {
 		refs[a.Topic] = a.EvidenceIDs
 	}
+	hasAnchor := false
 	for _, t := range snapshot.view.Interests {
 		known[t.Name] = t
+		hasAnchor = hasAnchor || t.Polarity == "prefer" && t.State != "archived" && t.Weight > 0
 	}
-	if !busy["interest"] && snapshot.view.Preferences.Exploration > 0 {
+	if hasAnchor && !busy["interest"] && snapshot.view.Preferences.Exploration > 0 {
 		var novel string
 		var evidenceIDs []string
 		best := -1.0
-		for _, item := range pool {
+		remainingBytes := maxCandidateSnapshotBytes
+		complete, err := s.scanCandidates(ctx, scope, func(item sourceapi.Candidate) error {
+			remainingBytes -= candidatePayloadBytes(item)
+			if remainingBytes < 0 {
+				return sourceapi.Error(http.StatusRequestEntityTooLarge, "candidate_snapshot_too_large", "probe candidate scan exceeds 16 MiB")
+			}
 			meta := metadata(item.Metadata)
 			topics := meta.topics()
-			if blocked(item, meta, *snapshot, now) || len(topics) < 2 {
-				continue
+			if len(topics) < 2 || blocked(item, meta, snapshot, now) {
+				return nil
 			}
 			var adjacent profile.Topic
 			if slices.ContainsFunc(topics, func(name string) bool {
@@ -70,27 +105,32 @@ func proposeFromEvidence(pool []sourceapi.Candidate, snapshot *accountSnapshot, 
 				}
 				return t.Polarity == "avoid" && t.State != "archived"
 			}) || adjacent.Weight == 0 {
-				continue
+				return nil
 			}
 			for _, name := range topics {
-				if known[name].Name != "" || checkProbe(snapshot, name, now) != nil {
+				if known[name].Name != "" || blockedTopics[name] {
 					continue
 				}
 				if adjacent.Weight > best || adjacent.Weight == best && name < novel {
 					novel, evidenceIDs, best = name, refs[adjacent.Name], adjacent.Weight
 				}
 			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		if !complete {
+			return nil, sourceapi.Error(http.StatusRequestEntityTooLarge, "candidate_scan_limit_exceeded", "probe candidate scan exceeds 2000 candidates")
 		}
 		if novel != "" {
-			probe := profile.NewProbe("", novel, "interest", now)
-			probe.BasisIDs = evidenceIDs
-			result = append(result, probe)
+			result = append(result, profile.Probe{Topic: novel, Kind: "interest", BasisIDs: evidenceIDs})
 		}
 	}
 	if !busy["avoidance"] {
 		var top profile.Topic
 		for _, t := range snapshot.view.Interests {
-			if t.Polarity != "avoid" || t.State == "archived" || t.Count < 2 || checkProbe(snapshot, t.Name, now) != nil {
+			if t.Polarity != "avoid" || t.State == "archived" || t.Count < 2 || blockedTopics[t.Name] {
 				continue
 			}
 			if !slices.ContainsFunc(result, func(p profile.Probe) bool { return p.Topic == t.Name }) && t.Weight > top.Weight {
@@ -98,10 +138,8 @@ func proposeFromEvidence(pool []sourceapi.Candidate, snapshot *accountSnapshot, 
 			}
 		}
 		if top.Name != "" {
-			probe := profile.NewProbe("", top.Name, "avoidance", now)
-			probe.BasisIDs = refs[top.Name]
-			result = append(result, probe)
+			result = append(result, profile.Probe{Topic: top.Name, Kind: "avoidance", BasisIDs: refs[top.Name]})
 		}
 	}
-	return result
+	return result, nil
 }

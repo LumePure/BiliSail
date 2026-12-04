@@ -27,7 +27,7 @@ type fixture struct {
 var a = profile.Scope{Principal: "owner", Source: "demo", Account: "reader"}
 var b = profile.Scope{Principal: "owner", Source: "other", Account: "reader"}
 var c = profile.Scope{Principal: "second", Source: "demo", Account: "reader"}
-var principal = sourceapi.Principal{ID: "owner", AllowedSources: []string{"demo", "other"}}
+var principal = sourceapi.Principal{ID: "owner", AllowedSources: []string{"demo", "other"}, RecommendationProfile: true}
 
 func newFixture(t *testing.T) *fixture {
 	f := &fixture{t: t, ctx: context.Background(), path: filepath.Join(t.TempDir(), "runtime.sqlite"), now: time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)}
@@ -110,13 +110,13 @@ func TestRankedPagesSurviveRestartAndApplyCurrentExclusions(t *testing.T) {
 	if len(last.Items) != 1 || last.Items[0].Candidate.CandidateID != "demo:wood2" || last.NextCursor != "" {
 		t.Fatalf("tail: %+v", last)
 	}
-	_, err = f.svc.Page(f.ctx, sourceapi.Principal{ID: "second", AllowedSources: []string{"demo", "other"}}, c, run.ID, "", 10)
+	_, err = f.svc.Page(f.ctx, sourceapi.Principal{ID: "second", AllowedSources: []string{"demo", "other"}, RecommendationProfile: true}, c, run.ID, "", 10)
 	code(t, err, "run_not_found")
-	_, err = f.svc.Page(f.ctx, sourceapi.Principal{ID: "owner", AllowedSources: []string{"demo"}}, a, run.ID, "", 10)
+	_, err = f.svc.Page(f.ctx, sourceapi.Principal{ID: "owner", AllowedSources: []string{"demo"}, RecommendationProfile: true}, a, run.ID, "", 10)
 	code(t, err, "source_scope_denied")
-	otherRun, err := f.svc.Start(f.ctx, sourceapi.Principal{ID: "second", AllowedSources: []string{"demo"}}, c, rec.StartInput{})
+	otherRun, err := f.svc.Start(f.ctx, sourceapi.Principal{ID: "second", AllowedSources: []string{"demo"}, RecommendationProfile: true}, c, rec.StartInput{})
 	must(t, err)
-	otherPage, err := f.svc.Page(f.ctx, sourceapi.Principal{ID: "second", AllowedSources: []string{"demo"}}, c, otherRun.ID, "", 10)
+	otherPage, err := f.svc.Page(f.ctx, sourceapi.Principal{ID: "second", AllowedSources: []string{"demo"}, RecommendationProfile: true}, c, otherRun.ID, "", 10)
 	must(t, err)
 	if len(otherPage.Items) != 1 || otherPage.Items[0].Candidate.CandidateID != "demo:private" {
 		t.Fatalf("crossed principal: %+v", otherPage)

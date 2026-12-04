@@ -3,6 +3,7 @@ package recommendation
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"slices"
 	"sort"
@@ -22,6 +23,11 @@ type contentMetadata struct {
 	DurationMs            int64    `json:"durationMs"`
 	Query                 string   `json:"query"`
 	PlatformItemID        string   `json:"platformItemId"`
+	BVID                  string   `json:"bvid"`
+	URL                   string   `json:"url"`
+	EventNamespace        string   `json:"event_namespace"`
+	ProfileUpdateOwner    string   `json:"profile_update_owner"`
+	RecommendationID      int64    `json:"recommendation_id"`
 	Action                string   `json:"action"`
 	FeedbackType          string   `json:"feedbackType"`
 	LegacyFeedbackType    string   `json:"feedback_type"`
@@ -51,6 +57,8 @@ func metadata(raw json.RawMessage) contentMetadata {
 		{"topics", &m.Topics}, {"tags", &m.Tags}, {"topic", &m.Topic}, {"category", &m.Category},
 		{"creator", &m.Creator}, {"durationMs", &m.DurationMs}, {"query", &m.Query},
 		{"authorName", &m.AuthorName}, {"platformItemId", &m.PlatformItemID}, {"action", &m.Action},
+		{"bvid", &m.BVID}, {"url", &m.URL}, {"event_namespace", &m.EventNamespace},
+		{"profile_update_owner", &m.ProfileUpdateOwner}, {"recommendation_id", &m.RecommendationID},
 		{"feedbackType", &m.FeedbackType}, {"retractedAction", &m.RetractedAction},
 		{"feedback_type", &m.LegacyFeedbackType}, {"retracted_action", &m.LegacyRetractedAction},
 		{"watchSeconds", &m.WatchSeconds}, {"videoDurationSeconds", &m.VideoDurationSeconds},
@@ -253,10 +261,47 @@ func surpriseEligible(e Entry, s accountSnapshot) bool {
 }
 
 func (s *Service) rank(ctx context.Context, scope profile.Scope, entries []Entry, snapshots map[Account]accountSnapshot, mode string, run *Run) ([]Entry, error) {
-	sortEntries(entries)
-	if err := s.applySignals(ctx, scope, entries); err != nil {
-		return nil, err
+	candidates := entries
+	if s.features.DirectorMode != "enforce" {
+		for _, signal := range s.signals() {
+			if signal.enabled {
+				// Keep the original scores for the baseline if any provider fails.
+				candidates = slices.Clone(entries)
+				break
+			}
+		}
 	}
+	sortEntries(candidates)
+	var result []Entry
+	err := s.applySignals(ctx, scope, candidates)
+	if err == nil {
+		result, err = rankBaseline(ctx, candidates, snapshots, mode)
+		if err == nil {
+			err = s.direct(ctx, scope, result, run)
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		providerErr, ok := sourceapi.AsAPIError(err)
+		if !ok || s.features.DirectorMode == "enforce" {
+			return nil, err
+		}
+		run.ShadowError = providerErr.Code
+		run.ShadowOrder, run.DecisionOrder = nil, nil
+		result, err = rankBaseline(ctx, entries, snapshots, mode)
+		if err != nil {
+			return nil, err
+		}
+	}
+	for i := range result {
+		result[i].Rank = i + 1
+	}
+	return result, nil
+}
+
+func rankBaseline(ctx context.Context, entries []Entry, snapshots map[Account]accountSnapshot, mode string) ([]Entry, error) {
 	sortEntries(entries)
 	type option struct {
 		entry    Entry
@@ -320,12 +365,6 @@ func (s *Service) rank(ctx context.Context, scope profile.Scope, entries []Entry
 		}
 		pool = append(pool[:best], pool[best+1:]...)
 	}
-	if err := s.direct(ctx, scope, result, run); err != nil {
-		return nil, err
-	}
-	for i := range result {
-		result[i].Rank = i + 1
-	}
 	return result, nil
 }
 
@@ -388,6 +427,9 @@ func (s *Service) applySignals(ctx context.Context, scope profile.Scope, entries
 			continue
 		}
 		values, err := signal.provider.Score(ctx, scope, copyEntries(candidates))
+		if errors.Is(err, context.Canceled) {
+			return context.Canceled
+		}
 		if err != nil || ctx.Err() != nil {
 			return failed(signal.name)
 		}
@@ -400,7 +442,7 @@ func (s *Service) applySignals(ctx context.Context, scope profile.Scope, entries
 				continue
 			}
 			candidates[i].Score += 0.25 * v
-			candidates[i].Reasons = append(candidates[i].Reasons, Reason{Code: signal.name + "_signal", Detail: strconv.FormatFloat(v, 'g', -1, 64)})
+			candidates[i].Reasons = append(slices.Clone(candidates[i].Reasons), Reason{Code: signal.name + "_signal", Detail: strconv.FormatFloat(v, 'g', -1, 64)})
 		}
 	}
 	return nil
@@ -468,6 +510,9 @@ func (s *Service) direct(ctx context.Context, scope profile.Scope, entries []Ent
 }
 func directorPick(ctx context.Context, d Director, scope profile.Scope, stage string, prefix []string, items []Entry, take int) ([]Entry, error) {
 	ids, err := d.Order(ctx, DirectorRequest{Scope: scope, Stage: stage, Items: copyEntries(items), Prefix: prefix, Take: take})
+	if errors.Is(err, context.Canceled) {
+		return nil, context.Canceled
+	}
 	if err != nil || ctx.Err() != nil {
 		return nil, failed(stage)
 	}
