@@ -406,6 +406,150 @@ func TestEventBatchRollsBackAndCursorReadsOnlyCommittedUniqueEvents(t *testing.T
 	}
 }
 
+func TestTaskLeaseCanBeRenewedBeforeExpiration(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "renew.sqlite")
+	clock := newTestClock()
+	api := startAPI(t, dbPath, clock)
+	createAccountAndCapabilities(t, api)
+	client := api.server.Client()
+	base := "/api/v1/sources/demo/accounts/acct-1/tasks"
+
+	status, created := requestJSON(t, client, api.server.URL, "owner-token", http.MethodPost,
+		base, map[string]any{"idempotencyKey": "renew", "taskType": "search", "payload": map[string]any{}})
+	if status != http.StatusAccepted {
+		t.Fatalf("create task status = %d, want %d: %#v", status, http.StatusAccepted, created)
+	}
+	taskID := envelopeData(t, created)["task"].(map[string]any)["taskId"].(string)
+	status, claimed := requestJSON(t, client, api.server.URL, "owner-token", http.MethodPost,
+		base+":claim", map[string]any{"leaseDurationMs": 1500})
+	if status != http.StatusOK {
+		t.Fatalf("claim task status = %d, want %d: %#v", status, http.StatusOK, claimed)
+	}
+	leaseToken := envelopeData(t, claimed)["leaseToken"].(string)
+	initialExpiresAt := envelopeData(t, claimed)["leaseExpiresAtMs"].(float64)
+
+	clock.Advance(500 * time.Millisecond)
+	status, renewed := requestJSON(t, client, api.server.URL, "owner-token", http.MethodPost,
+		base+"/"+taskID+"/renew", map[string]any{
+			"leaseToken": leaseToken, "leaseDurationMs": 2000,
+		})
+	data := envelopeData(t, renewed)
+	if status != http.StatusOK || data["taskId"] != taskID || data["attempt"] != float64(1) ||
+		data["leaseExpiresAtMs"].(float64) <= initialExpiresAt {
+		t.Fatalf("renew lease = status %d body %#v; initial expiry %v", status, renewed, initialExpiresAt)
+	}
+	renewedExpiresAt := data["leaseExpiresAtMs"].(float64)
+	status, repeated := requestJSON(t, client, api.server.URL, "owner-token", http.MethodPost,
+		base+"/"+taskID+"/renew", map[string]any{
+			"leaseToken": leaseToken, "leaseDurationMs": 1000,
+		})
+	if status != http.StatusOK || envelopeData(t, repeated)["leaseExpiresAtMs"] != renewedExpiresAt {
+		t.Fatalf("short renewal shortened lease: status %d body %#v", status, repeated)
+	}
+
+	clock.Advance(700 * time.Millisecond)
+	status, current := requestJSON(t, client, api.server.URL, "owner-token", http.MethodPost,
+		base+":claim", map[string]any{"leaseDurationMs": 1000})
+	if status != http.StatusOK || envelopeData(t, current)["task"] != nil {
+		t.Fatalf("unexpired task was claimed while renewal remained valid: status %d body %#v", status, current)
+	}
+}
+
+func TestExpiredAndCancelledTaskLeasesCannotBeRenewed(t *testing.T) {
+	clock := newTestClock()
+	api := startAPI(t, filepath.Join(t.TempDir(), "lease-state.sqlite"), clock)
+	createAccountAndCapabilities(t, api)
+	client := api.server.Client()
+	base := "/api/v1/sources/demo/accounts/acct-1/tasks"
+	status, created := requestJSON(t, client, api.server.URL, "owner-token", http.MethodPost,
+		base, map[string]any{"idempotencyKey": "renew-state", "taskType": "search", "payload": map[string]any{}})
+	if status != http.StatusAccepted {
+		t.Fatalf("create task status = %d: %#v", status, created)
+	}
+	taskID := envelopeData(t, created)["task"].(map[string]any)["taskId"].(string)
+	status, claim := requestJSON(t, client, api.server.URL, "owner-token", http.MethodPost,
+		base+":claim", map[string]any{"leaseDurationMs": 1000})
+	if status != http.StatusOK {
+		t.Fatalf("claim task status = %d: %#v", status, claim)
+	}
+	leaseToken := envelopeData(t, claim)["leaseToken"].(string)
+	renewPath := base + "/" + taskID + "/renew"
+
+	clock.Advance(time.Second)
+	status, expired := requestJSON(t, client, api.server.URL, "owner-token", http.MethodPost,
+		renewPath, map[string]any{"leaseToken": leaseToken, "leaseDurationMs": 2000})
+	if status != http.StatusConflict || expired["error"].(map[string]any)["code"] != "lease_expired" {
+		t.Fatalf("expired lease renewal = status %d body %#v", status, expired)
+	}
+	status, expiredTask := requestJSON(t, client, api.server.URL, "owner-token", http.MethodGet,
+		base+"/"+taskID, nil)
+	if status != http.StatusOK || envelopeData(t, expiredTask)["status"] != "queued" {
+		t.Fatalf("expired task was not requeued: status %d body %#v", status, expiredTask)
+	}
+
+	clock.Advance(time.Second)
+	status, retry := requestJSON(t, client, api.server.URL, "owner-token", http.MethodPost,
+		base+":claim", map[string]any{"leaseDurationMs": 2000})
+	if status != http.StatusOK {
+		t.Fatalf("claim retry status = %d: %#v", status, retry)
+	}
+	retryData := envelopeData(t, retry)
+	if retryData["task"].(map[string]any)["attempts"] != float64(2) {
+		t.Fatalf("retry was not a new attempt: %#v", retryData)
+	}
+	retryToken := retryData["leaseToken"].(string)
+	status, staleAttempt := requestJSON(t, client, api.server.URL, "owner-token", http.MethodPost,
+		renewPath, map[string]any{"leaseToken": leaseToken, "leaseDurationMs": 2000})
+	if status != http.StatusConflict || staleAttempt["error"].(map[string]any)["code"] != "stale_lease" {
+		t.Fatalf("prior attempt lease renewal = status %d body %#v", status, staleAttempt)
+	}
+	status, cancelled := requestJSON(t, client, api.server.URL, "owner-token", http.MethodPost,
+		base+"/"+taskID+"/cancel", nil)
+	if status != http.StatusOK || envelopeData(t, cancelled)["status"] != "cancelled" {
+		t.Fatalf("cancel task = status %d body %#v", status, cancelled)
+	}
+	status, afterCancel := requestJSON(t, client, api.server.URL, "owner-token", http.MethodPost,
+		renewPath, map[string]any{"leaseToken": retryToken, "leaseDurationMs": 2000})
+	if status != http.StatusConflict || afterCancel["error"].(map[string]any)["code"] != "stale_lease" {
+		t.Fatalf("cancelled lease renewal = status %d body %#v", status, afterCancel)
+	}
+}
+
+func TestExtensionTaskLeaseCanBeRenewedByAttemptID(t *testing.T) {
+	clock := newTestClock()
+	api := startAPI(t, filepath.Join(t.TempDir(), "extension-renew.sqlite"), clock)
+	createAccountAndCapabilities(t, api)
+	client := api.server.Client()
+	base := "/api/v1/sources/demo/accounts/acct-1/tasks"
+	status, created := requestJSON(t, client, api.server.URL, "owner-token", http.MethodPost,
+		base, map[string]any{"idempotencyKey": "extension-renew", "taskType": "search", "payload": map[string]any{}})
+	if status != http.StatusAccepted {
+		t.Fatalf("create task status = %d: %#v", status, created)
+	}
+	taskID := envelopeData(t, created)["task"].(map[string]any)["taskId"].(string)
+	lease, err := api.store.ClaimExtensionTask(context.Background(), "owner", "demo", "acct-1", "search", 1500, clock.Now().UnixMilli())
+	if err != nil || lease == nil || lease.LeaseToken != "" {
+		t.Fatalf("extension task claim = %#v, %v", lease, err)
+	}
+	clock.Advance(500 * time.Millisecond)
+	status, renewed := requestJSON(t, client, api.server.URL, "owner-token", http.MethodPost,
+		base+"/"+taskID+"/renew", map[string]any{
+			"attemptId": lease.AttemptID, "leaseDurationMs": 2000,
+		})
+	data := envelopeData(t, renewed)
+	if status != http.StatusOK || data["taskId"] != taskID || data["attempt"] != float64(1) ||
+		data["leaseExpiresAtMs"].(float64) <= float64(lease.LeaseExpiresAtMs) {
+		t.Fatalf("extension lease renewal = status %d body %#v; initial expiry %d", status, renewed, lease.LeaseExpiresAtMs)
+	}
+	status, unauthorized := requestJSON(t, client, api.server.URL, "other-token", http.MethodPost,
+		base+"/"+taskID+"/renew", map[string]any{
+			"attemptId": lease.AttemptID, "leaseDurationMs": 2000,
+		})
+	if status != http.StatusForbidden || unauthorized["error"].(map[string]any)["code"] != "account_scope_denied" {
+		t.Fatalf("cross-principal extension lease renewal = status %d body %#v", status, unauthorized)
+	}
+}
+
 func TestRetryReceiptSurvivesNewAttemptAndCancellation(t *testing.T) {
 	clock := newTestClock()
 	api := startAPI(t, filepath.Join(t.TempDir(), "retry.sqlite"), clock)

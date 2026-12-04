@@ -59,6 +59,7 @@ func NewHandler(repository sourceapi.Repository, auth sourceapi.Authenticator, o
 	mux.Handle("GET /api/v1/sources/{source}/accounts/{account}/events", s.authorized(true, s.listEvents))
 	mux.Handle("POST /api/v1/sources/{source}/accounts/{account}/tasks", s.authorized(true, s.enqueueTask))
 	mux.Handle("POST /api/v1/sources/{source}/accounts/{account}/tasks:claim", s.authorized(true, s.claimTask))
+	mux.Handle("POST /api/v1/sources/{source}/accounts/{account}/tasks/{task}/renew", s.authorized(true, s.renewTaskLease))
 	mux.Handle("POST /api/v1/sources/{source}/accounts/{account}/tasks/{task}/result", s.authorized(true, s.recordTaskResult))
 	mux.Handle("GET /api/v1/sources/{source}/accounts/{account}/tasks/{task}", s.authorized(true, s.getTask))
 	mux.Handle("POST /api/v1/sources/{source}/accounts/{account}/tasks/{task}/cancel", s.authorized(true, s.cancelTask))

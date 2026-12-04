@@ -37,11 +37,14 @@
 | --- | --- |
 | `POST A/tasks` | `task` 样本。新任务返回 `202 {task,replayed:false}`，相同请求返回 `200 {task,replayed:true}` |
 | `POST A/tasks:claim` | `claim` 样本。返回 `{task, attempt, attemptId, leaseToken, leaseExpiresAtMs}`；无任务为 `200 {task:null}` |
+| `POST A/tasks/{taskId}/renew` | `leaseDurationMs` 与且仅且一个租约身份：当前 v1 尝试的 `leaseToken`，或账号绑定扩展尝试的 `attemptId`。返回 `{taskId,attempt,leaseExpiresAtMs}` |
 | `GET A/tasks/{taskId}` | 返回任务、`attempts`、`maxAttempts`、`availableAtMs`、创建、更新时间及适用的 `result` / `error` |
 | `POST A/tasks/{taskId}/result` | `outcome` 样本加上当前 `leaseToken`；返回 `{taskId,status,attempt,nextRetryAtMs?,replayed}` |
 | `POST A/tasks/{taskId}/cancel` | 无请求体。取消返回任务，重复取消返回同一状态 |
 
-任务按可领取时间、创建时间、任务 ID 排序。每次领取递增尝试次数并生成新的租约，期限为 1 至 300 秒。`taskId` 在全部尝试中保持不变，`attemptId` 标识本次尝试。队列对同一任务只发一份有效租约。服务重启沿用原到期时间。领取、查询和结果处理会落实过期状态；已过期或已取消的任务不能被迟到结果改写。
+任务按可领取时间、创建时间、任务 ID 排序。每次领取递增尝试次数并生成新的租约，期限为 1 至 300 秒。`taskId` 在全部尝试中保持不变，`attemptId` 标识本次尝试。队列对同一任务只发一份有效租约。服务重启沿用原到期时间。领取、查询、续租和结果处理会落实过期状态；已过期或已取消的任务不能被迟到结果改写。
+
+持续运行的 worker 必须在租约到期前续租。续租的 `leaseDurationMs` 表示从本次服务端时间起要保证的最少剩余租期；如它短于当前剩余时间，服务保留当前到期时间，不缩短租约。续租事务同步延长任务和对应尝试的租期，并提交 `source.task.lease_renewed` 流事件。v1 使用领取时的 `leaseToken`，浏览器扩展适配器使用与该任务、主体和账号绑定的 `attemptId`。每次请求仍须通过同一主体的来源与账号授权。过期返回 `409 lease_expired` 并按队列规则结算过期尝试；旧尝试或取消后返回 `409 stale_lease`，不会恢复已失效租约。
 
 `maxAttempts` 默认为 3，可设置 1 至 10，含第一次。成功终结为 `succeeded`。失败使用 `status: failed` 和 `error: {code,message?,retryable}`。可重试失败和过期租约按 1 秒起、逐次翻倍、最多 300 秒延迟；耗尽次数或不可重试的失败进入 `failed`。过期的延迟从租约到期时间算起，显式失败从本次结果接收时间算起。
 
@@ -49,4 +52,4 @@
 
 网络层可对只读、带同一幂等键的提交和同一尝试的结果回传做有界重试。领取返回不明时等待租约过期或重新轮询，不猜测租约。取消支持重复提交，已成功或失败的任务返回 `409 task_already_finished`。服务只编排记录和状态，真实站内操作由下游明确授权后执行。
 
-常用错误包括 `401 unauthenticated`、`403 source_scope_denied` / `account_scope_denied`、`404 source_not_found` / `task_not_found`、`409 account_mapping_conflict` / `platform_account_already_linked`、`422 unsupported_capability` / `candidate_not_found`、`413 payload_too_large` 和 `503 deadline_exceeded`。`400` 表示请求格式或字段无效，通过 `error.code` 定位字段。
+常用错误包括 `401 unauthenticated`、`403 source_scope_denied` / `account_scope_denied`、`404 source_not_found` / `task_not_found`、`409 account_mapping_conflict` / `platform_account_already_linked` / `lease_expired` / `stale_lease`、`422 unsupported_capability` / `candidate_not_found`、`413 payload_too_large` 和 `503 deadline_exceeded`。`400` 表示请求格式或字段无效，通过 `error.code` 定位字段。

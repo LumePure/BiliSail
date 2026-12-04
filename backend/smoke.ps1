@@ -92,6 +92,14 @@ try {
     if ($leased.data.task.taskId -ne $taskID -or $leased.data.attempt -ne 1) {
         throw 'Expected the first lease to be active when the process stops'
     }
+    $renewal = Invoke-Source 'POST' "$scope/tasks/$taskID/renew" 200 @{
+        leaseToken = $leased.data.leaseToken
+        leaseDurationMs = 3000
+    }
+    if ($renewal.data.taskId -ne $taskID -or $renewal.data.attempt -ne 1 -or
+        $renewal.data.leaseExpiresAtMs -le $leased.data.leaseExpiresAtMs) {
+        throw 'Renewal did not extend the current attempt'
+    }
     $first.Kill()
     if (-not $first.WaitForExit(5000)) { throw 'First process did not stop' }
 
@@ -105,7 +113,7 @@ try {
         $events.data.items.Count -ne 1) {
         throw 'Persistent mapping, receipt or events did not survive restart'
     }
-    $retryAt = [DateTimeOffset]::FromUnixTimeMilliseconds($leased.data.leaseExpiresAtMs + 1000)
+    $retryAt = [DateTimeOffset]::FromUnixTimeMilliseconds($renewal.data.leaseExpiresAtMs + 1000)
     $remaining = [Math]::Max(0, [int][Math]::Ceiling(($retryAt - [DateTimeOffset]::UtcNow).TotalMilliseconds))
     if ($remaining -gt 0) { Start-Sleep -Milliseconds ($remaining + 25) }
     $retried = Invoke-Source 'POST' "$($scope)/tasks:claim" 200 $sample.claim
@@ -121,7 +129,7 @@ try {
     if ($task.data.status -ne 'succeeded' -or $task.data.result.found -ne 1) {
         throw 'The current attempt did not commit its result'
     }
-    Write-Output 'PASS local HTTP: health, bearer, no web page, SQLite restart, receipts, expired lease and stale result'
+    Write-Output 'PASS local HTTP: health, bearer, no web page, SQLite restart, receipts, renewed and expired lease, and stale result'
     Write-Output "Logs and isolated database: $workspace"
 } finally {
     foreach ($process in @($first, $second)) {

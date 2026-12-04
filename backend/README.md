@@ -17,7 +17,7 @@ rtk proxy ./build/bilisaild.exe --listen 127.0.0.1:0 --db build/source-api/runti
 
 ## 开始接入
 
-- [来源 API v1](docs/source-api-v1.md) 说明认证、批次、游标和任务回执。
+- [来源 API v1](docs/source-api-v1.md) 说明认证、批次、游标、任务回执与租约续期。
 - [可提交样本](examples/source-api-v1.json) 提供能力、账号、候选、行为、任务和结果请求体。
 - Go 消费方导入 `github.com/CKopoer/BiliSail/backend/sourceapi`。`Repository` 提供候选、行为游标、任务和流端口。进程内组合使用 `internal/sqlite`，按已鉴权的主体与来源、账号传递范围。
 - [OpenBiliClaw 扩展接续](docs/extension-boundary.md) 记录上游线协议和 Go 端接入点。

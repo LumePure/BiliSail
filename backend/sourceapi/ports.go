@@ -16,6 +16,7 @@ type Repository interface {
 	EnqueueTask(ctx context.Context, principalID, sourceID, accountID string, input TaskInput, nowMs int64) (Task, bool, error)
 	ClaimTask(ctx context.Context, principalID, sourceID, accountID string, leaseDurationMs, nowMs int64) (*TaskLease, error)
 	ClaimExtensionTask(ctx context.Context, principalID, sourceID, accountID, taskType string, leaseDurationMs, nowMs int64) (*TaskLease, error)
+	RenewTaskLease(ctx context.Context, principalID, sourceID, accountID, taskID string, input TaskLeaseRenewalInput, nowMs int64) (TaskLeaseRenewal, error)
 	RecordTaskResult(ctx context.Context, principalID, sourceID, accountID, taskID string, input TaskResultInput, nowMs int64) (TaskResultReceipt, error)
 	// RecordExtensionTaskResult is for authenticated, account-bound legacy adapters
 	// whose wire protocol echoes an attempt ID instead of a lease token.

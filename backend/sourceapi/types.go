@@ -185,6 +185,18 @@ type TaskLease struct {
 	LeaseExpiresAtMs int64  `json:"leaseExpiresAtMs"`
 }
 
+type TaskLeaseRenewalInput struct {
+	LeaseToken      string `json:"leaseToken,omitempty"`
+	AttemptID       string `json:"attemptId,omitempty"`
+	LeaseDurationMs int64  `json:"leaseDurationMs"`
+}
+
+type TaskLeaseRenewal struct {
+	TaskID           string `json:"taskId"`
+	Attempt          int    `json:"attempt"`
+	LeaseExpiresAtMs int64  `json:"leaseExpiresAtMs"`
+}
+
 type TaskResultInput struct {
 	LeaseToken string `json:"leaseToken"`
 	TaskOutcome

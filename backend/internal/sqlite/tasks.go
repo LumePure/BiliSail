@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/CKopoer/BiliSail/backend/sourceapi"
 )
@@ -181,6 +182,106 @@ func (s *Store) claimTask(ctx context.Context, principalID, sourceID, accountID,
 		return nil, err
 	}
 	return lease, nil
+}
+
+func (s *Store) RenewTaskLease(ctx context.Context, principalID, sourceID, accountID, taskID string, input sourceapi.TaskLeaseRenewalInput, nowMs int64) (sourceapi.TaskLeaseRenewal, error) {
+	if input.LeaseDurationMs < minLeaseDurationMs || input.LeaseDurationMs > maxLeaseDurationMs {
+		return sourceapi.TaskLeaseRenewal{}, sourceapi.Error(http.StatusBadRequest, "invalid_lease_duration", "leaseDurationMs must be between 1000 and 300000")
+	}
+	if (input.LeaseToken == "") == (input.AttemptID == "") {
+		return sourceapi.TaskLeaseRenewal{}, sourceapi.Error(http.StatusBadRequest, "invalid_lease_identity", "provide either leaseToken or attemptId")
+	}
+	var attempt int
+	var expiresAtMs int64
+	var query string
+	args := []any{taskID, principalID, sourceID, accountID}
+	if input.LeaseToken != "" {
+		if len(input.LeaseToken) != 64 || strings.TrimSpace(input.LeaseToken) != input.LeaseToken {
+			return sourceapi.TaskLeaseRenewal{}, sourceapi.Error(http.StatusBadRequest, "invalid_lease_token", "leaseToken has an invalid format")
+		}
+		query = `
+			SELECT a.attempt, a.lease_expires_at_ms FROM task_attempts a
+			JOIN tasks t ON t.task_id = a.task_id
+			WHERE a.task_id = ? AND t.principal_id = ? AND t.source_id = ? AND t.account_id = ?
+				AND a.transport = 'v1' AND a.lease_token_hash = ? AND a.outcome = 'leased'
+				AND t.attempts = a.attempt AND t.status = 'leased'`
+		args = append(args, hashSecret(input.LeaseToken))
+	} else {
+		if strings.TrimSpace(input.AttemptID) != input.AttemptID || len(input.AttemptID) == 0 || len(input.AttemptID) > 128 {
+			return sourceapi.TaskLeaseRenewal{}, sourceapi.Error(http.StatusBadRequest, "invalid_attempt_id", "attemptId has an invalid format")
+		}
+		query = `
+			SELECT a.attempt, a.lease_expires_at_ms FROM task_attempts a
+			JOIN tasks t ON t.task_id = a.task_id
+			WHERE a.task_id = ? AND t.principal_id = ? AND t.source_id = ? AND t.account_id = ?
+				AND a.transport = 'extension' AND a.attempt_id = ? AND a.outcome = 'leased'
+				AND t.attempts = a.attempt AND t.status = 'leased'`
+		args = append(args, input.AttemptID)
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return sourceapi.TaskLeaseRenewal{}, err
+	}
+	defer tx.Rollback()
+	if _, err := readAccount(ctx, tx, principalID, sourceID, accountID); err != nil {
+		return sourceapi.TaskLeaseRenewal{}, err
+	}
+	if err := tx.QueryRowContext(ctx, query, args...).Scan(&attempt, &expiresAtMs); err == sql.ErrNoRows {
+		return sourceapi.TaskLeaseRenewal{}, resultRejection("stale_lease")
+	} else if err != nil {
+		return sourceapi.TaskLeaseRenewal{}, err
+	}
+	if nowMs >= expiresAtMs {
+		if err := expireLeases(ctx, tx, principalID, sourceID, accountID, nowMs); err != nil {
+			return sourceapi.TaskLeaseRenewal{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return sourceapi.TaskLeaseRenewal{}, err
+		}
+		return sourceapi.TaskLeaseRenewal{}, resultRejection("lease_expired")
+	}
+
+	newExpiresAtMs := nowMs + input.LeaseDurationMs
+	if newExpiresAtMs <= expiresAtMs {
+		return sourceapi.TaskLeaseRenewal{TaskID: taskID, Attempt: attempt, LeaseExpiresAtMs: expiresAtMs}, tx.Commit()
+	}
+	result, err := tx.ExecContext(ctx, `
+		UPDATE task_attempts SET lease_expires_at_ms = ?
+		WHERE task_id = ? AND attempt = ? AND outcome = 'leased' AND lease_expires_at_ms > ?`,
+		newExpiresAtMs, taskID, attempt, nowMs)
+	if err != nil {
+		return sourceapi.TaskLeaseRenewal{}, err
+	}
+	if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+		if err != nil {
+			return sourceapi.TaskLeaseRenewal{}, err
+		}
+		return sourceapi.TaskLeaseRenewal{}, resultRejection("stale_lease")
+	}
+	result, err = tx.ExecContext(ctx, `
+		UPDATE tasks SET lease_expires_at_ms = ?, updated_at_ms = ?
+		WHERE task_id = ? AND principal_id = ? AND source_id = ? AND account_id = ?
+			AND status = 'leased' AND attempts = ? AND lease_expires_at_ms > ?`,
+		newExpiresAtMs, nowMs, taskID, principalID, sourceID, accountID, attempt, nowMs)
+	if err != nil {
+		return sourceapi.TaskLeaseRenewal{}, err
+	}
+	if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+		if err != nil {
+			return sourceapi.TaskLeaseRenewal{}, err
+		}
+		return sourceapi.TaskLeaseRenewal{}, resultRejection("stale_lease")
+	}
+	if err := appendStreamEvent(ctx, tx, principalID, sourceID, accountID, "source.task.lease_renewed", map[string]any{
+		"taskId": taskID, "attempt": attempt, "leaseExpiresAtMs": newExpiresAtMs,
+	}, nowMs); err != nil {
+		return sourceapi.TaskLeaseRenewal{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return sourceapi.TaskLeaseRenewal{}, err
+	}
+	return sourceapi.TaskLeaseRenewal{TaskID: taskID, Attempt: attempt, LeaseExpiresAtMs: newExpiresAtMs}, nil
 }
 
 func expireLeases(ctx context.Context, tx *sql.Tx, principalID, sourceID, accountID string, nowMs int64) error {

@@ -54,6 +54,34 @@ func (s *Server) claimTask(w http.ResponseWriter, r *http.Request, principal sou
 	return nil
 }
 
+func (s *Server) renewTaskLease(w http.ResponseWriter, r *http.Request, principal sourceapi.Principal) error {
+	var input sourceapi.TaskLeaseRenewalInput
+	if err := s.decodeJSON(w, r, &input); err != nil {
+		return err
+	}
+	switch {
+	case input.LeaseToken != "" && input.AttemptID != "":
+		return sourceapi.Error(http.StatusBadRequest, "invalid_lease_identity", "provide either leaseToken or attemptId, not both")
+	case input.LeaseToken != "":
+		if len(input.LeaseToken) != 64 || strings.TrimSpace(input.LeaseToken) != input.LeaseToken {
+			return sourceapi.Error(http.StatusBadRequest, "invalid_lease_token", "leaseToken has an invalid format")
+		}
+	case input.AttemptID != "":
+		if strings.TrimSpace(input.AttemptID) != input.AttemptID || len(input.AttemptID) > 128 {
+			return sourceapi.Error(http.StatusBadRequest, "invalid_attempt_id", "attemptId has an invalid format")
+		}
+	default:
+		return sourceapi.Error(http.StatusBadRequest, "invalid_lease_identity", "leaseToken or attemptId is required")
+	}
+	renewal, err := s.repository.RenewTaskLease(r.Context(), principal.ID, r.PathValue("source"),
+		r.PathValue("account"), r.PathValue("task"), input, s.nowMs())
+	if err != nil {
+		return err
+	}
+	s.writeData(w, http.StatusOK, renewal)
+	return nil
+}
+
 func (s *Server) recordTaskResult(w http.ResponseWriter, r *http.Request, principal sourceapi.Principal) error {
 	var input sourceapi.TaskResultInput
 	if err := s.decodeJSON(w, r, &input); err != nil {

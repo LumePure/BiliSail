@@ -18,6 +18,6 @@
 
 后续桥接可在 `httpapi.NewHandler` 返回的 mux 上登记旧路由，复用 `internal/auth.Extension.AuthorizeHTTP` 和 `AuthorizeWebSocket`。普通 HTTP 使用 Bearer。WebSocket 查询 token 仅在显式配置的扩展 Origin 上验证，握手在批准前检查授权，已连接会话由适配器在到期时关闭。连接日志省略查询和凭据。扩展进入旧路由后继续使用鉴权返回的账号范围，Cookie 校验与凭据存储由登录桥接处理。
 
-`sourceapi.Repository.ClaimExtensionTask` 按账号和适配的任务类型领取任务。将 `TaskLease.AttemptID` 作为旧路由的 `id`，扩展按原协议回传 `task_id`。该 ID 持久关联业务 `taskId` 和尝试次数。`RecordExtensionTaskResult` 按同一账号验证身份和尝试，处理过期、迟到和结果幂等；调用方提供该尝试内稳定的 `resultId`。适配器负责把 `ok`、`empty`、`failed` 与 `partial` 翻译为规范化候选及终态，并保留 `enqueued` 的新增计数。
+`sourceapi.Repository.ClaimExtensionTask` 按账号和适配的任务类型领取任务。将 `TaskLease.AttemptID` 作为旧路由的 `id`，扩展按原协议回传 `task_id`。该 ID 持久关联业务 `taskId` 和尝试次数。适配器调用 `RenewTaskLease` 时以同一主体、来源、账号、任务 ID 和 `AttemptID` 续期；服务只延长仍在租期内的当前扩展尝试。`RecordExtensionTaskResult` 使用同一账号和尝试身份校验，处理过期、迟到和结果幂等；调用方提供该尝试内稳定的 `resultId`。适配器负责把 `ok`、`empty`、`failed` 与 `partial` 翻译为规范化候选及终态，并保留 `enqueued` 的新增计数。
 
 `source.task.created` 是 Go 进度通知，可由 WebSocket 适配器映射到 `bili_task_available`。v1 SSE 和旧 WebSocket 是独立传输。完整 B 站路由、浏览器 WebSocket 升级和消息转译、扩展加载、Flutter 读取与打包入口由后续任务在联合候选上验收。
