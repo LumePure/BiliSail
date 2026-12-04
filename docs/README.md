@@ -99,6 +99,7 @@
 | [项目宣传视频脚本](marketing/promotional-video-script.md) | 2026-11-28《今天看什么？》，60 秒功能快剪、横竖屏实录与平台布局预览、原创配乐及剪辑工程 |
 | [推荐流设置](recommendation-settings-design.md) | PiliPlus 11 项对应、查询级过滤与刷新保留、性能约束及验证 |
 | [App 推荐接入](app-recommendation-design.md) | Web/App 来源、独立设备标识、扫码授权、安全凭据及服务端反馈 |
+| [Go 推荐与账号画像 API](../backend/docs/recommendation-v1.md) | 轮次快照、反馈撤回、五层画像、历史证据补放及兴趣/避雷探针 |
 | [App 推荐有效性调查](validation/app-recommendation-investigation-2026-11-10.md) | #107 的实际接口与身份、PiliPlus 空参数签名差异、其他客户端对照及游客验证边界 |
 | [界面改版候选方案](ui-redesign/proposals.md) | 晴湾／素白／映厅三套视觉与用户最终选择，功能保留清单及双标签设计 |
 | [晴湾与双标签实施](ui-redesign/implementation.md) | 共享外观、桌面分组与窄屏四项导航、双标签会话及状态保留、验证边界 |
