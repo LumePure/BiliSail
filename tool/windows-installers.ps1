@@ -25,15 +25,22 @@ function Invoke-WixCommand([string]$Wix, [string[]]$Parameters) {
 
 function Initialize-WindowsInstallerTools([string]$ToolsDirectory) {
   if (!$IsWindows) { throw 'Windows installers require a Windows host.' }
+  New-Item -ItemType Directory -Force -Path $ToolsDirectory | Out-Null
+  $feed = Join-Path $ToolsDirectory 'NuGet.Config'
+  Copy-Item -LiteralPath (Join-Path $script:WindowsPackagingRoot 'NuGet.Config') -Destination $feed
+  $wix = Join-Path $ToolsDirectory 'wix.exe'
   $oldTelemetry = $env:DOTNET_CLI_TELEMETRY_OPTOUT
+  Push-Location $ToolsDirectory
   try {
     $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
-    & dotnet tool install wix --version $script:WindowsWixVersion --tool-path $ToolsDirectory --source https://api.nuget.org/v3/index.json | Out-Host
+    & dotnet tool install wix --version $script:WindowsWixVersion --tool-path $ToolsDirectory --configfile $feed | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'Could not install the pinned WiX toolset.' }
-  } finally { $env:DOTNET_CLI_TELEMETRY_OPTOUT = $oldTelemetry }
-  $wix = Join-Path $ToolsDirectory 'wix.exe'
-  foreach ($extension in @('WixToolset.BootstrapperApplications.wixext', 'WixToolset.UI.wixext', 'WixToolset.Util.wixext')) {
-    Invoke-WixCommand $wix @('extension', 'add', '-g', "$extension/$script:WindowsWixVersion")
+    foreach ($extension in @('WixToolset.BootstrapperApplications.wixext', 'WixToolset.UI.wixext', 'WixToolset.Util.wixext')) {
+      Invoke-WixCommand $wix @('extension', 'add', '-g', "$extension/$script:WindowsWixVersion")
+    }
+  } finally {
+    Pop-Location
+    $env:DOTNET_CLI_TELEMETRY_OPTOUT = $oldTelemetry
   }
   return $wix
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 make_tool=make
-if [[ "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == mingw* ]]; then
+if [[ "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == mingw* ||
+      ( "${OSTYPE:-}" == cygwin && "$(/usr/bin/uname -s)" == MSYS* ) ]]; then
   export PATH="/ucrt64/bin:/usr/bin:$PATH"
   # FFmpeg Makefiles contain MSYS paths; native Windows make cannot read them.
   make_tool=/usr/bin/make

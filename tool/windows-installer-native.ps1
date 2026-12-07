@@ -10,7 +10,7 @@ function Build-WindowsInstallerNative([string]$WorkingDirectory, [ValidateSet('x
   foreach ($name in $packages.Keys) {
     $archive = Join-Path $sdk "$name.6.0.2.nupkg"
     if (!(Test-Path -LiteralPath $archive -PathType Leaf)) {
-      Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/$name/6.0.2/$name.6.0.2.nupkg" -OutFile $archive
+      Invoke-WebRequest "https://globalcdn.nuget.org/packages/$name.6.0.2.nupkg" -OutFile $archive
     }
     if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $packages[$name]) {
       throw "Installer SDK hash mismatch: $name."
