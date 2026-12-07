@@ -21,7 +21,7 @@ void main() {
     calls.clear();
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((request) async {
-      final body = request.method == 'GET'
+      final body = request.method == 'GET' || request.method == 'DELETE'
           ? null
           : (jsonDecode(await utf8.decoder.bind(request).join()) as Map)
                 .cast<String, Object?>();
@@ -78,11 +78,19 @@ void main() {
           response.statusCode = HttpStatus.ok;
           response.write('{"apiVersion":"v1","data":{"ok":true}}');
         case (
-          'PUT',
+          'PUT' || 'DELETE',
           '/api/v1/sources/bilibili/accounts/bilibili-42/recommendations/run-1/feedback/1',
         ):
           response.statusCode = HttpStatus.ok;
           response.write('{"apiVersion":"v1","data":{"ok":true}}');
+        case (
+          'GET',
+          '/api/v1/sources/bilibili/accounts/bilibili-42/profile/discovery',
+        ):
+          response.statusCode = HttpStatus.ok;
+          response.write(
+            '{"apiVersion":"v1","data":{"keywords":["纪录片"],"explore":["自然"],"relatedCandidateIds":["bilibili:BV1xx411c7mD"],"useRanking":true}}',
+          );
         case ('GET', '/api/v1/sources/bilibili/accounts/bilibili-42/profile'):
           response.statusCode = HttpStatus.ok;
           response.write(
@@ -143,6 +151,7 @@ void main() {
         account: account,
         candidates: sourcePage.items,
         cancellation: RequestCancellation(),
+        surprise: true,
       );
 
       expect(result.items, hasLength(1));
@@ -157,8 +166,35 @@ void main() {
       expect(calls[1].$3?['items'], hasLength(1));
       expect(calls[1].$3?['idempotencyKey'], isNotEmpty);
       expect(calls[2].$3?['idempotencyKey'], isNotEmpty);
+      expect(calls[2].$3?['mode'], 'surprise');
     },
   );
+
+  test('discovery hints come from the verified account profile', () async {
+    final hints = await repository.loadDiscoveryHints(
+      account: BiliSailAccount.fromVerifiedMid('42'),
+      cancellation: RequestCancellation(),
+    );
+    expect(hints.keywords, ['纪录片']);
+    expect(hints.explore, ['自然']);
+    expect(hints.relatedCandidateIds, ['bilibili:BV1xx411c7mD']);
+    expect(hints.useRanking, isTrue);
+  });
+
+  test('withdrawing feedback sends the existing DELETE request', () async {
+    await repository.submitFeedback(
+      account: BiliSailAccount.fromVerifiedMid('42'),
+      runId: 'run-1',
+      rank: 1,
+      kind: '',
+      cancellation: RequestCancellation(),
+    );
+    expect(calls.single, (
+      'DELETE',
+      '/api/v1/sources/bilibili/accounts/bilibili-42/recommendations/run-1/feedback/1',
+      null,
+    ));
+  });
 
   test(
     'an impression reports only the visible rank for its original run',

@@ -75,6 +75,7 @@ final class BiliRecommendationState {
     this.submittingRanks = const {},
     this.reportedRanks = const {},
     this.errorMessage,
+    this.discoveryMessage,
     this.profileErrorMessage,
     this.emptyMessage,
   });
@@ -90,6 +91,7 @@ final class BiliRecommendationState {
   final Set<int> submittingRanks;
   final Set<int> reportedRanks;
   final String? errorMessage;
+  final String? discoveryMessage;
   final String? profileErrorMessage;
   final String? emptyMessage;
 
@@ -110,6 +112,8 @@ final class BiliRecommendationState {
     Set<int>? reportedRanks,
     String? errorMessage,
     bool clearError = false,
+    String? discoveryMessage,
+    bool clearDiscoveryMessage = false,
     String? profileErrorMessage,
     bool clearProfileError = false,
     String? emptyMessage,
@@ -128,6 +132,9 @@ final class BiliRecommendationState {
     submittingRanks: submittingRanks ?? this.submittingRanks,
     reportedRanks: reportedRanks ?? this.reportedRanks,
     errorMessage: clearError ? null : errorMessage ?? this.errorMessage,
+    discoveryMessage: clearDiscoveryMessage
+        ? null
+        : discoveryMessage ?? this.discoveryMessage,
     profileErrorMessage: clearProfileError
         ? null
         : profileErrorMessage ?? this.profileErrorMessage,
@@ -158,27 +165,50 @@ final class BiliRecommendationController
     return const BiliRecommendationState();
   }
 
-  Future<void> createRun() async {
+  Future<void> createRun({bool surprise = false}) async {
     if (state.loadingRun) return;
     final account = _currentAccount();
     if (account == null) {
       state = state.copyWith(errorMessage: '请先登录 BiliSail');
       return;
     }
-    state = _accountState(account)
-        .copyWith(loadingRun: true, clearError: true, clearEmptyMessage: true);
+    state = _accountState(account).copyWith(
+      loadingRun: true,
+      clearError: true,
+      clearEmptyMessage: true,
+      clearDiscoveryMessage: true,
+    );
     try {
-      final page = await _withCurrentAccount(account, (cancellation) async {
+      final (page, unavailable) = await _withCurrentAccount(account, (
+        cancellation,
+      ) async {
         final adapter = ref.read(biliSailDataAdapterFactoryProvider)(account);
-        final sourcePage = await adapter.home(cancellation: cancellation);
-        if (sourcePage.items.isEmpty) return null;
-        return ref
-            .read(biliRecommendationRepositoryProvider)
-            .createRun(
-              account: account,
-              candidates: sourcePage.items,
-              cancellation: cancellation,
+        final repository = ref.read(biliRecommendationRepositoryProvider);
+        final hints = await repository.loadDiscoveryHints(
+          account: account,
+          cancellation: cancellation,
+        );
+        final (candidates, unavailable) = await _discover(
+          adapter,
+          hints,
+          cancellation,
+        );
+        if (candidates.isEmpty) {
+          if (unavailable.isNotEmpty) {
+            throw AppFailure(
+              AppFailureKind.network,
+              '未取得候选：${unavailable.join('、')}暂不可用',
             );
+          }
+          return (null, unavailable);
+        }
+        final page = await repository.createRun(
+          account: account,
+          candidates: candidates,
+          cancellation: cancellation,
+          surprise: surprise,
+        );
+        return (page, unavailable);
       });
       state = _accountState(account).copyWith(
         page: page,
@@ -188,6 +218,9 @@ final class BiliRecommendationController
         submittingRanks: const {},
         reportedRanks: const {},
         clearError: true,
+        discoveryMessage: unavailable.isEmpty
+            ? null
+            : '${unavailable.join('、')}暂不可用，已使用其余来源生成推荐。',
         emptyMessage: page == null ? '当前账号没有可用于本机排序的视频候选。' : null,
         clearEmptyMessage: page != null,
       );
@@ -199,6 +232,62 @@ final class BiliRecommendationController
             .copyWith(loadingRun: false, errorMessage: _message(error));
       }
     }
+  }
+
+  Future<(List<BiliSailSourceCandidate>, List<String>)> _discover(
+    BiliSailDataAdapter adapter,
+    BiliDiscoveryHints hints,
+    RequestCancellation cancellation,
+  ) async {
+    final queries = {...hints.keywords.take(1), ...hints.explore.take(1)};
+    final related = hints.relatedCandidateIds
+        .where((id) => id.startsWith('bilibili:'))
+        .map((id) => VideoId(id.substring('bilibili:'.length)))
+        .where((id) => id.isValid)
+        .firstOrNull;
+    final reads = <(String, Future<BiliSailSourcePage> Function())>[
+      ('B 站推荐', () => adapter.home(cancellation: cancellation)),
+      ('热门', () => adapter.popular(cancellation: cancellation)),
+      if (hints.useRanking)
+        ('榜单', () => adapter.ranking(cancellation: cancellation)),
+      for (final query in queries)
+        (
+          '「$query」搜索',
+          () => adapter.search(query: query, cancellation: cancellation),
+        ),
+      if (related != null)
+        (
+          '相关视频',
+          () => adapter.related(video: related, cancellation: cancellation),
+        ),
+    ];
+    final results = await Future.wait(
+      reads.map((read) async {
+        final (label, load) = read;
+        try {
+          return (label, await load());
+        } on AppFailure catch (error) {
+          if (error.kind == AppFailureKind.cancelled ||
+              error.kind == AppFailureKind.authentication ||
+              cancellation.isCancelled) {
+            rethrow;
+          }
+          return (label, null);
+        }
+      }),
+    );
+    final items = <String, BiliSailSourceCandidate>{};
+    final unavailable = <String>[];
+    for (final (label, page) in results) {
+      if (page == null) {
+        unavailable.add(label);
+      } else {
+        for (final item in page.items.take(20)) {
+          items.putIfAbsent(item.platformItemId, () => item);
+        }
+      }
+    }
+    return (items.values.toList(growable: false), unavailable);
   }
 
   void cancelSourceSync() => _sourceSyncCancellation?.cancel();
@@ -721,23 +810,25 @@ final class BiliRecommendationController
     }
     final epoch = session.sessionEpoch;
     final cancellation = RequestCancellation();
+    bool superseded() =>
+        session.accountScope != account.scope || session.sessionEpoch != epoch;
     _activeRequests.add(cancellation);
     final subscription = session.changes.listen((_) {
-      if (session.accountScope != account.scope ||
-          session.sessionEpoch != epoch) {
-        cancellation.cancel();
-      }
+      if (superseded()) cancellation.cancel();
     });
     try {
       final result = await action(cancellation);
-      if (cancellation.isCancelled ||
-          session.accountScope != account.scope ||
-          session.sessionEpoch != epoch) {
+      if (cancellation.isCancelled || superseded()) {
         throw const _AccountOperationCancelled();
       }
       return result;
-    } on GoBackendCancelled {
-      throw const _AccountOperationCancelled();
+    } on Exception catch (error) {
+      if (error is GoBackendCancelled ||
+          cancellation.isCancelled ||
+          superseded()) {
+        throw const _AccountOperationCancelled();
+      }
+      rethrow;
     } finally {
       _activeRequests.remove(cancellation);
       await subscription.cancel();

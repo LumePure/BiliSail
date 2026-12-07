@@ -643,6 +643,7 @@ class AppDependencies {
       accountScope: () => session.accountScope,
     );
     final searchRepository = ApiSearchRepository(api, requests);
+    final videoExtras = ApiVideoExtrasRepository(api, requests);
     final watchHistoryRepository = ApiLibraryRepository(
       WatchHistoryClient(api),
       requests,
@@ -683,6 +684,7 @@ class AppDependencies {
             feed: feedRepository,
             rankingRepository: feedRepository,
             searchRepository: searchRepository,
+            videoExtras: videoExtras,
             library: watchHistoryRepository,
             favoritesRepository: homeRepository,
             followingRepository: profileRepository,
@@ -901,9 +903,7 @@ class AppDependencies {
             accountScope: () => session.accountScope,
           ),
         ),
-        videoExtrasRepositoryProvider.overrideWithValue(
-          ApiVideoExtrasRepository(api, requests),
-        ),
+        videoExtrasRepositoryProvider.overrideWithValue(videoExtras),
         commentImagePickerProvider.overrideWithValue(pickCommentImages),
         videoCommentsRepositoryProvider.overrideWithValue(
           ApiCommentsRepository(

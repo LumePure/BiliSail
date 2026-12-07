@@ -231,6 +231,20 @@ final class BiliRecommendationProfile {
   final List<String> favoriteCreators;
 }
 
+final class BiliDiscoveryHints {
+  const BiliDiscoveryHints({
+    this.keywords = const [],
+    this.explore = const [],
+    this.relatedCandidateIds = const [],
+    this.useRanking = false,
+  });
+
+  final List<String> keywords;
+  final List<String> explore;
+  final List<String> relatedCandidateIds;
+  final bool useRanking;
+}
+
 abstract interface class BiliRecommendationRepository {
   Future<void> ensureAccount({
     required BiliSailAccount account,
@@ -249,10 +263,16 @@ abstract interface class BiliRecommendationRepository {
     required RequestCancellation cancellation,
   });
 
+  Future<BiliDiscoveryHints> loadDiscoveryHints({
+    required BiliSailAccount account,
+    required RequestCancellation cancellation,
+  });
+
   Future<BiliRecommendationPage> createRun({
     required BiliSailAccount account,
     required List<BiliSailSourceCandidate> candidates,
     required RequestCancellation cancellation,
+    bool surprise = false,
   });
 
   Future<BiliRecommendationPage> loadMore({

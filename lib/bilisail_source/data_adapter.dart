@@ -10,6 +10,7 @@ import '../features/library/domain/library_repository.dart';
 import '../features/profile/domain/profile_repository.dart';
 import '../features/search/domain/search_repository.dart';
 import '../features/search/domain/search_result.dart';
+import '../features/video/domain/video_extras_repository.dart';
 
 const bilisailSourceId = 'bilibili';
 const bilisailSourceVersion = '1.0.0';
@@ -113,6 +114,7 @@ final class BiliSailDataAdapter {
     this.feed,
     this.rankingRepository,
     this.searchRepository,
+    this.videoExtras,
     this.library,
     this.favoritesRepository,
     this.followingRepository,
@@ -123,6 +125,7 @@ final class BiliSailDataAdapter {
   final FeedRepository? feed;
   final RankingFeedRepository? rankingRepository;
   final SearchRepository? searchRepository;
+  final VideoExtrasRepository? videoExtras;
   final LibraryRepository? library;
   final HomeRepository? favoritesRepository;
   final ProfileFollowingManagementRepository? followingRepository;
@@ -226,6 +229,24 @@ final class BiliSailDataAdapter {
       items: result.items.map(_videoCandidate).toList(growable: false),
       hasMore: result.hasMore,
       nextCursor: result.nextCursor,
+    );
+  }
+
+  Future<BiliSailSourcePage> related({
+    required VideoId video,
+    required RequestCancellation cancellation,
+  }) async {
+    final repository = _require(videoExtras, 'related.read');
+    _checkScope(cancellation);
+    final result = await repository.loadRelated(
+      video,
+      cancellation: cancellation,
+    );
+    _checkScope(cancellation);
+    return BiliSailSourcePage(
+      accountId: account.accountId,
+      items: result.map(_videoCandidate).toList(growable: false),
+      hasMore: false,
     );
   }
 

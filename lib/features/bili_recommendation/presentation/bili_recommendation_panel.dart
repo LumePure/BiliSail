@@ -119,7 +119,7 @@ final class _BiliRecommendationPanelState
             children: [
               Expanded(
                 child: Text(
-                  '当前 B 站账号的推荐首屏只用于本机排序；反馈也只写入本机。',
+                  '根据当前 B 站账号和兴趣画像生成推荐。',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ),
@@ -144,6 +144,13 @@ final class _BiliRecommendationPanelState
                     : const Icon(Icons.refresh),
                 label: Text(page == null ? '生成一轮' : '再生成一轮'),
               ),
+              IconButton(
+                tooltip: '生成惊喜推荐',
+                onPressed: state.loadingRun
+                    ? null
+                    : () => controller.createRun(surprise: true),
+                icon: const Icon(Icons.auto_awesome_outlined),
+              ),
             ],
           ),
         ),
@@ -157,6 +164,11 @@ final class _BiliRecommendationPanelState
             ),
           ),
         ),
+        if (state.discoveryMessage case final message?)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            child: Text(message),
+          ),
         Expanded(
           child: state.loadingRun && page == null
               ? const Center(child: CircularProgressIndicator())

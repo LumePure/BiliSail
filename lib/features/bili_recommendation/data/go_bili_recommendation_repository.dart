@@ -78,10 +78,33 @@ final class GoBiliRecommendationRepository
   }
 
   @override
+  Future<BiliDiscoveryHints> loadDiscoveryHints({
+    required BiliSailAccount account,
+    required RequestCancellation cancellation,
+  }) async {
+    await ensureAccount(account: account, cancellation: cancellation);
+    final hints = await _client.request(
+      'GET',
+      '${_accountPath(account)}/profile/discovery',
+      cancellation: cancellation,
+    );
+    return BiliDiscoveryHints(
+      keywords: _stringList(hints['keywords'], 'discovery.keywords'),
+      explore: _stringList(hints['explore'], 'discovery.explore'),
+      relatedCandidateIds: _stringList(
+        hints['relatedCandidateIds'],
+        'discovery.relatedCandidateIds',
+      ),
+      useRanking: hints['useRanking'] == true,
+    );
+  }
+
+  @override
   Future<BiliRecommendationPage> createRun({
     required BiliSailAccount account,
     required List<BiliSailSourceCandidate> candidates,
     required RequestCancellation cancellation,
+    bool surprise = false,
   }) async {
     if (candidates.isEmpty) {
       throw const GoBackendApiException(
@@ -91,22 +114,18 @@ final class GoBiliRecommendationRepository
       );
     }
     final accountPath = _accountPath(account);
-    await ensureAccount(account: account, cancellation: cancellation);
-    await _client.request(
-      'POST',
-      '$accountPath/candidates:batch',
-      body: {
-        'idempotencyKey': _requestKey(),
-        'items': [
-          for (final candidate in candidates) candidate.toCandidateInput(),
-        ],
-      },
+    await ingestCandidates(
+      account: account,
+      candidates: candidates,
       cancellation: cancellation,
     );
     final run = await _client.request(
       'POST',
       '$accountPath/recommendations',
-      body: {'mode': 'ranked', 'idempotencyKey': _requestKey()},
+      body: {
+        'mode': surprise ? 'surprise' : 'ranked',
+        'idempotencyKey': _requestKey(),
+      },
       cancellation: cancellation,
     );
     final runId = _requiredString(run['id'], 'run.id');

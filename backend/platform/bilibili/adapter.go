@@ -69,7 +69,7 @@ func Capabilities() sourceapi.Capabilities {
 		CandidateTypes: []string{"video", "bangumi", "live", "dynamic", "article", "creator", "course"},
 		EventTypes:     []string{"interaction"},
 		TaskTypes:      []string{SearchTaskType},
-		Operations:     []string{"home.read", "search.read", "ranking.read", "history.read", "favorites.read", "following.read"},
+		Operations:     []string{"home.read", "search.read", "ranking.read", "related.read", "history.read", "favorites.read", "following.read"},
 	}
 }
 

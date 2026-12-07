@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:bilisail/bilisail_source/data_adapter.dart';
+import 'package:bilisail/domain/app_failure.dart';
 import 'package:bilisail/domain/page_result.dart';
 import 'package:bilisail/domain/request_cancellation.dart';
 import 'package:bilisail/domain/video.dart';
@@ -11,6 +12,47 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test(
+    'a failed popular feed still lets profile-driven ranking seed the next run',
+    () async {
+      final session = _SessionPort();
+      final feed = _FeedRepository(popularFails: true);
+      final repository = _RecommendationRepository(
+        Completer<BiliRecommendationPage>()
+          ..complete(BiliRecommendationPage(runId: 'run', items: const [])),
+        hints: const BiliDiscoveryHints(useRanking: true),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          verifiedBiliMidProvider.overrideWithValue('42'),
+          biliRecommendationRepositoryProvider.overrideWithValue(repository),
+          biliRecommendationSessionProvider.overrideWithValue(session),
+          biliSailDataAdapterFactoryProvider.overrideWithValue(
+            (account) => BiliSailDataAdapter(
+              account: account,
+              feed: feed,
+              rankingRepository: feed,
+              currentSessionScope: () => session.accountScope,
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      addTearDown(session.close);
+
+      await container
+          .read(biliRecommendationControllerProvider.notifier)
+          .createRun();
+      expect(repository.submitted.map((item) => item.platformItemId), [
+        'BV1xx411c7mD',
+        'BV1qq411c7mD',
+      ]);
+      final state = container.read(biliRecommendationControllerProvider);
+      expect(state.page?.runId, 'run');
+      expect(state.discoveryMessage, contains('热门暂不可用'));
+    },
+  );
+
   test('opening a liked video preserves its feedback and a second like withdraws it', () async {
     final session = _SessionPort();
     final repository = _RecommendationRepository(
@@ -141,7 +183,10 @@ final class _SessionPort implements BiliRecommendationSessionPort {
   void emit() => _changes.add(null);
 }
 
-final class _FeedRepository implements FeedRepository {
+final class _FeedRepository implements FeedRepository, RankingFeedRepository {
+  _FeedRepository({this.popularFails = false});
+
+  final bool popularFails;
   @override
   Future<List<VideoCategory>> loadCategories({
     required RequestCancellation cancellation,
@@ -169,14 +214,46 @@ final class _FeedRepository implements FeedRepository {
   Future<PageResult<VideoSummary>> loadPopular({
     required int page,
     required RequestCancellation cancellation,
-  }) async => const PageResult(items: [], hasMore: false);
+  }) async {
+    if (popularFails) {
+      throw const AppFailure(AppFailureKind.network, 'popular unavailable');
+    }
+    return const PageResult(items: [], hasMore: false);
+  }
+
+  @override
+  Future<List<VideoCategory>> loadRankingCategories({
+    required RequestCancellation cancellation,
+  }) async => const [];
+
+  @override
+  Future<PageResult<VideoSummary>> loadRanking({
+    required String categoryId,
+    required RequestCancellation cancellation,
+  }) async => const PageResult(
+    items: [
+      VideoSummary(
+        id: VideoId('BV1qq411c7mD'),
+        title: 'ranking candidate',
+        coverUrl: '',
+        author: 'UP',
+        duration: Duration(minutes: 1),
+      ),
+    ],
+    hasMore: false,
+  );
 }
 
 final class _RecommendationRepository implements BiliRecommendationRepository {
-  _RecommendationRepository(this.completion);
+  _RecommendationRepository(
+    this.completion, {
+    this.hints = const BiliDiscoveryHints(),
+  });
 
   final Completer<BiliRecommendationPage> completion;
+  final BiliDiscoveryHints hints;
   RequestCancellation? cancellation;
+  List<BiliSailSourceCandidate> submitted = const [];
   final feedback = <String>[];
 
   @override
@@ -184,9 +261,10 @@ final class _RecommendationRepository implements BiliRecommendationRepository {
     required BiliSailAccount account,
     required List<BiliSailSourceCandidate> candidates,
     required RequestCancellation cancellation,
+    bool surprise = false,
   }) {
     expect(account.platformAccountId, '42');
-    expect(candidates, hasLength(1));
+    submitted = candidates;
     this.cancellation = cancellation;
     return completion.future;
   }
@@ -210,6 +288,12 @@ final class _RecommendationRepository implements BiliRecommendationRepository {
     required List<BiliSailBehaviorEvent> events,
     required RequestCancellation cancellation,
   }) async {}
+
+  @override
+  Future<BiliDiscoveryHints> loadDiscoveryHints({
+    required BiliSailAccount account,
+    required RequestCancellation cancellation,
+  }) async => hints;
 
   @override
   Future<BiliRecommendationPage> loadMore({
