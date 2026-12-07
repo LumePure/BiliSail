@@ -61,6 +61,7 @@ void main() {
       );
       expect(result.mid, '42');
       expect(auth.started, isTrue);
+      expect(auth.expectedMid, '42');
     },
   );
 }
@@ -69,6 +70,7 @@ class _Auth implements WebAuthRepository {
   @override
   AuthState current = const AuthState();
   bool started = false;
+  String? expectedMid;
 
   @override
   WebLoginAttempt beginWebLogin() {
@@ -82,6 +84,16 @@ class _Auth implements WebAuthRepository {
     List<LoginCookie> cookies,
   ) async {
     current = const AuthState(status: AuthStatus.signedIn, mid: '42');
+  }
+
+  @override
+  Future<void> completeWebLoginForAccount(
+    WebLoginAttempt attempt,
+    List<LoginCookie> cookies, {
+    required String expectedMid,
+  }) async {
+    this.expectedMid = expectedMid;
+    await completeWebLogin(attempt, cookies);
   }
 
   @override

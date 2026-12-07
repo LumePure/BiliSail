@@ -219,11 +219,12 @@ type TaskError struct {
 }
 
 type TaskResultReceipt struct {
-	TaskID        string `json:"taskId"`
-	Status        string `json:"status"`
-	Attempt       int    `json:"attempt"`
-	NextRetryAtMs int64  `json:"nextRetryAtMs,omitempty"`
-	Replayed      bool   `json:"replayed"`
+	TaskID                 string `json:"taskId"`
+	Status                 string `json:"status"`
+	Attempt                int    `json:"attempt"`
+	NextRetryAtMs          int64  `json:"nextRetryAtMs,omitempty"`
+	Replayed               bool   `json:"replayed"`
+	CandidateAcceptedCount int    `json:"-"`
 }
 
 type StreamEvent struct {

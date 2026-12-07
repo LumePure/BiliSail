@@ -70,6 +70,11 @@ abstract interface class WebAuthRepository implements AuthRepository {
     WebLoginAttempt attempt,
     List<LoginCookie> cookies,
   );
+  Future<void> completeWebLoginForAccount(
+    WebLoginAttempt attempt,
+    List<LoginCookie> cookies, {
+    required String expectedMid,
+  });
 }
 
 abstract interface class AuthRepository {

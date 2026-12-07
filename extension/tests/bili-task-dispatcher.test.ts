@@ -151,6 +151,8 @@ interface MockState {
   removedTabs: number[];
   updatedTabs: { tabId: number; muted?: boolean }[];
   tabStatus: string;
+  navMid: number;
+  navAvailable: boolean;
 }
 
 function installChromeMock(): MockState {
@@ -162,6 +164,8 @@ function installChromeMock(): MockState {
     removedTabs: [],
     updatedTabs: [],
     tabStatus: "loading",
+      navMid: 42,
+      navAvailable: true,
   };
 
   const listeners: TabUpdatedListener[] = [];
@@ -205,8 +209,16 @@ function installChromeMock(): MockState {
     input: RequestInfo | URL,
     init?: RequestInit,
   ) => {
+    const url = String(input);
+    if (url === "https://api.bilibili.com/x/web-interface/nav") {
+      if (!state.navAvailable) return new Response(null, { status: 503 });
+      return Response.json({ code: 0, data: { isLogin: true, mid: state.navMid } });
+    }
+    if (url.endsWith("/bilibili/session")) {
+      return new Response(null, { status: 204 });
+    }
     state.fetchCalls.push({
-      url: String(input),
+      url,
       body: init?.body ? JSON.parse(String(init.body)) : undefined,
     });
     return new Response(null, { status: 204 });
@@ -234,9 +246,16 @@ test("a lost result response retries the same attempt and body", async (t) => {
   };
   t.after(() => { globalThis.fetch = originalFetch; });
   await executeTask({ id: "bili-lost-result", type: "search", query: "猫" });
-  await handleBiliTaskResult({ task_id: "bili-lost-result", status: "empty" });
-  assert.equal(state.fetchCalls.length, 2);
-  assert.deepEqual(state.fetchCalls[0], state.fetchCalls[1]);
+  state.tabStatus = "complete";
+  (globalThis as unknown as { chrome: ChromeMock }).chrome.tabs.onUpdated._emit(42, { status: "complete" });
+  await flush();
+  const localTaskId = ((state.sentMessages[0].message as { data: { task_id: string } }).data.task_id);
+  await handleBiliTaskResult({ task_id: localTaskId, status: "empty" }, 42);
+  const results = state.fetchCalls.filter((call) => call.url.endsWith("/task-result"));
+  assert.equal(results.length, 2);
+  assert.deepEqual(results[0], results[1]);
+  assert.equal(results[0].body?.task_id, "bili-lost-result", "backend attempt IDs stay in the background");
+  assert.notEqual(localTaskId, results[0].body?.task_id);
 });
 
 test("executeTask retries Bili sendMessage until the content script listener is ready", async () => {
@@ -274,7 +293,66 @@ test("executeTask retries Bili sendMessage until the content script listener is 
   assert.equal(state.sentMessages.length, 2);
   assert.equal(state.fetchCalls.length, 0, "successful retry should not post a failure");
 
-  await handleBiliTaskResult({ task_id: "bili-retry", status: "ok", videos: [] });
+  const localTaskId = ((state.sentMessages[0].message as { data: { task_id: string } }).data.task_id);
+  await handleBiliTaskResult({ task_id: localTaskId, status: "ok", videos: [] }, 42);
   await flush();
   assert.equal(state.removedTabs.length, 1);
+});
+
+test("the shared execution slot is acquired before GET next-task", async () => {
+  const state = installChromeMock();
+  const globals = globalThis as typeof globalThis & {
+    __OBC_DISPATCHER_MUTEX_HOLDER__?: string;
+    __OBC_DISPATCHER_MUTEX_HELD_SINCE__?: number;
+  };
+  globals.__OBC_DISPATCHER_MUTEX_HOLDER__ = "another-source";
+  globals.__OBC_DISPATCHER_MUTEX_HELD_SINCE__ = Date.now();
+  try {
+    pollBiliTaskNow();
+    await flush();
+    assert.equal(state.fetchCalls.some((call) => call.url.endsWith("/next-task")), false);
+  } finally {
+    globals.__OBC_DISPATCHER_MUTEX_HOLDER__ = undefined;
+    globals.__OBC_DISPATCHER_MUTEX_HELD_SINCE__ = undefined;
+  }
+});
+
+test("Bili task wake does not claim work when fresh browser identity is unavailable", async () => {
+  const state = installChromeMock();
+  state.navAvailable = false;
+  pollBiliTaskNow();
+  await flush();
+  assert.equal(state.fetchCalls.some((call) => call.url.endsWith("/next-task")), false);
+});
+
+test("a browser account switch prevents a newly loaded task tab from starting", async () => {
+  const state = installChromeMock();
+  const chrome = (globalThis as unknown as { chrome: ChromeMock }).chrome;
+  await executeTask({ id: "backend-attempt-switch", type: "search", query: "猫" });
+
+  state.navMid = 84;
+  state.tabStatus = "complete";
+  chrome.tabs.onUpdated._emit(42, { status: "complete" });
+  await flush();
+
+  assert.equal(state.sentMessages.length, 0);
+  assert.deepEqual(state.removedTabs, [42]);
+  assert.equal(state.fetchCalls.some((call) => call.url.endsWith("/task-result")), false);
+});
+
+test("task results from another tab or a superseded browser account are rejected", async () => {
+  const state = installChromeMock();
+  await executeTask({ id: "backend-attempt-7", type: "search", query: "猫" });
+  state.tabStatus = "complete";
+  (globalThis as unknown as { chrome: ChromeMock }).chrome.tabs.onUpdated._emit(42, { status: "complete" });
+  await flush();
+  const localTaskId = ((state.sentMessages[0].message as { data: { task_id: string } }).data.task_id);
+
+  await handleBiliTaskResult({ task_id: localTaskId, status: "partial", videos: [] }, 99);
+  assert.equal(state.fetchCalls.some((call) => call.url.endsWith("/task-result")), false);
+
+  state.navMid = 84;
+  await handleBiliTaskResult({ task_id: localTaskId, status: "ok", videos: [] }, 42);
+  assert.equal(state.fetchCalls.some((call) => call.url.endsWith("/task-result")), false);
+  assert.deepEqual(state.removedTabs, [42]);
 });

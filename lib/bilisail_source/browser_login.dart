@@ -50,7 +50,11 @@ final class BiliSailBrowserLogin {
     }
     final removeListener = cancellation.onCancel(_auth.cancelSignIn);
     try {
-      await _auth.completeWebLogin(attempt, cookies);
+      await _auth.completeWebLoginForAccount(
+        attempt,
+        cookies,
+        expectedMid: account.platformAccountId,
+      );
       _checkCancellation(cancellation);
       final current = _auth.current;
       if (!current.isSignedIn || current.mid != account.platformAccountId) {

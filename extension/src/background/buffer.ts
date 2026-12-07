@@ -240,6 +240,25 @@ export async function persistBuffer(): Promise<void> {
   });
 }
 
+/** Drop legacy Bili rows that predate account/epoch-scoped buffering. */
+export async function discardLegacyBiliEvents(): Promise<void> {
+  await bufferReady();
+  await withBufferMutation(async () => {
+    const isBili = (event: BehaviorEvent): boolean => event.source_platform === "bilibili";
+    eventBuffer = eventBuffer.filter((event) => !isBili(event));
+    inflightBuffer = inflightBuffer.filter((event) => !isBili(event));
+    const storedParked = await storageGet<ParkedEntry[]>(PARKED_KEY);
+    const parked = Array.isArray(storedParked)
+      ? storedParked.filter((entry) => !isBili(entry.event))
+      : [];
+    await storageSet({
+      [EVENT_BUFFER_KEY]: eventBuffer,
+      [INFLIGHT_KEY]: inflightBuffer,
+      [PARKED_KEY]: parked,
+    });
+  });
+}
+
 /** Current in-memory buffer length. Callers must have awaited bufferReady(). */
 export function getBufferLength(): number {
   return inflightBuffer.length + eventBuffer.length;

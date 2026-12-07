@@ -214,7 +214,7 @@ export function buildInitChecklist(status, selected = null) {
       hard: biliSelected,
       hint: prereq.bilibili_logged_in
         ? ""
-        : "在浏览器里登录 bilibili.com，扩展会自动把 Cookie 同步给后端；不想接 B 站也可以直接取消勾选。",
+        : "在 BiliSail 中打开并批准本机 Cookie 交接后，扩展才会读取并发送 B 站 API 所需 Cookie；不想接 B 站可直接取消勾选。",
     },
     {
       key: "llm",

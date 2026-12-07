@@ -78,4 +78,16 @@ class AuthController extends Notifier<AuthState> {
   ) async {
     await _webAuth?.completeWebLogin(attempt, cookies);
   }
+
+  Future<void> completeWebLoginForAccount(
+    WebLoginAttempt attempt,
+    List<LoginCookie> cookies, {
+    required String expectedMid,
+  }) async {
+    await _webAuth?.completeWebLoginForAccount(
+      attempt,
+      cookies,
+      expectedMid: expectedMid,
+    );
+  }
 }

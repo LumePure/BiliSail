@@ -17,6 +17,7 @@ import {
   bufferReady,
   claimBufferedEventsForFlush,
   completeInflightEvents,
+  discardLegacyBiliEvents,
   drainParkedEvents,
   enqueueEventWithDurableAck,
   getBufferLength,
@@ -24,6 +25,12 @@ import {
   recoverParkedEventsForFlush,
   shouldFlushImmediately,
 } from "./buffer.js";
+import {
+  claimBiliEventBatch,
+  completeBiliEventBatch,
+  enqueueBiliEvent,
+  splitBiliEventBatchAfter413,
+} from "./bili-event-buffer.js";
 import {
   startXhsTaskPolling,
   handleXhsTaskAlarm,
@@ -115,6 +122,7 @@ import {
   handleBiliTaskAlarm,
   handleBiliTaskResult,
   pollBiliTaskNow,
+  cancelBiliTaskForSessionChange,
   type BiliTaskResult,
 } from "./bili-task-dispatcher.js";
 import type { YtScopeResult } from "../content/yt/task-executor.js";
@@ -149,6 +157,14 @@ import {
   clearSession,
   ensureSession,
 } from "../shared/auth.ts";
+import { sanitizeBiliBehaviorEvent } from "../shared/bilibili-event.ts";
+import {
+  biliSessionHeaders,
+  getBiliRequestContext,
+  isSameBiliSession,
+  startBiliSessionWatcher,
+  type BiliRequestContext,
+} from "../shared/bili-session.ts";
 import { isTaskTabUrl } from "../shared/task-tab.ts";
 import type { BehaviorEvent } from "../shared/types.js";
 
@@ -277,8 +293,19 @@ let runtimeSocket: WebSocket | null = null;
 let wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let runtimeConnectInFlight = false;
 
-async function handleRuntimeEvent(event: Record<string, unknown>): Promise<void> {
-  if (handleCookieSyncRuntimeEvent(event)) return;
+async function handleRuntimeEvent(
+  event: Record<string, unknown>,
+  socketContext: BiliRequestContext | null,
+): Promise<void> {
+  const eventType = String(event.type ?? "");
+  if (eventType.startsWith("bili") || eventType.startsWith("bilibili")) {
+    const currentContext = await getBiliRequestContext();
+    if (!isSameBiliSession(socketContext, currentContext)) {
+      runtimeSocket?.close();
+      return;
+    }
+  }
+  if (handleCookieSyncRuntimeEvent(event, true, socketContext)) return;
 
   try {
     if (await handleE2ERuntimeEvent(event, flushCapturedEventsForE2E)) return;
@@ -290,8 +317,6 @@ async function handleRuntimeEvent(event: Record<string, unknown>): Promise<void>
     return;
   }
 
-  const eventType = String(event.type ?? "");
-
   // Guided init finished (started from any surface) → the uninitialized
   // toolbar badge must clear without waiting for the next WS reconnect.
   // refresh.pool_updated implies an initialized backend too.
@@ -302,6 +327,7 @@ async function handleRuntimeEvent(event: Record<string, unknown>): Promise<void>
     backendUninitialized = false;
     renderActionBadge();
     if ((await recoverParkedEventsForFlush()) > 0) await flushEvents();
+      void flushBiliEvents();
   }
 
   // Task-kick events: the backend broadcasts these from
@@ -500,24 +526,39 @@ async function connectRuntimeStream(): Promise<void> {
       return;
     }
 
+    let socket: WebSocket;
+    let socketBiliContext: BiliRequestContext | null;
     try {
-      const url = await wsUrl("/runtime-stream?client=background", await ensureSession());
-      runtimeSocket = new WebSocket(url);
+      const context = await getBiliRequestContext();
+      const pairingToken = await ensureSession();
+      if (!pairingToken) {
+        setBackendBadge(false);
+        scheduleWsReconnect();
+        return;
+      }
+      const url = new URL(await wsUrl("/runtime-stream?client=background", pairingToken));
+      socketBiliContext = context ? { ...context, pairingToken } : null;
+      if (context) {
+        url.searchParams.set("mid", context.mid);
+        url.searchParams.set("epoch", String(context.epoch));
+      }
+      socket = new WebSocket(url.toString());
+      runtimeSocket = socket;
     } catch {
       setBackendBadge(false);
       scheduleWsReconnect();
       return;
     }
 
-    runtimeSocket.onopen = () => {
+    socket.onopen = () => {
       setBackendBadge(true);
       void refreshInitBadge();
     };
 
-    runtimeSocket.onmessage = (msg) => {
+    socket.onmessage = (msg) => {
       try {
         const payload = JSON.parse(String(msg.data)) as Record<string, unknown>;
-        void handleRuntimeEvent(payload).catch((err) => {
+        void handleRuntimeEvent(payload, socketBiliContext).catch((err) => {
           console.warn(
             "[OpenBiliClaw] Runtime stream event failed:",
             err instanceof Error ? err.message : String(err),
@@ -528,13 +569,14 @@ async function connectRuntimeStream(): Promise<void> {
       }
     };
 
-    runtimeSocket.onclose = () => {
+    socket.onclose = () => {
+      if (runtimeSocket !== socket) return;
       runtimeSocket = null;
       scheduleWsReconnect();
     };
 
-    runtimeSocket.onerror = () => {
-      runtimeSocket?.close();
+    socket.onerror = () => {
+      socket.close();
     };
   } finally {
     runtimeConnectInFlight = false;
@@ -558,6 +600,7 @@ async function flushEvents(): Promise<void> {
   eventFlushInProgress = true;
   try {
   await bufferReady();
+    await discardLegacyBiliEvents();
   if (getBufferLength() === 0) return;
 
   const events = await claimBufferedEventsForFlush();
@@ -612,6 +655,52 @@ async function flushEvents(): Promise<void> {
   }
 }
 
+let biliEventFlushInProgress = false;
+
+async function flushBiliEvents(): Promise<void> {
+  if (biliEventFlushInProgress) return;
+  biliEventFlushInProgress = true;
+  try {
+    const context = await getBiliRequestContext();
+    if (!context) return;
+    while (true) {
+      const events = await claimBiliEventBatch(context);
+      if (events.length === 0) return;
+      const response = await authenticatedFetch(`${context.baseUrl}/events`, {
+        method: "POST",
+        headers: {
+          ...biliSessionHeaders(context),
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ events }),
+      });
+      if (response.status === 413) {
+        if (await splitBiliEventBatchAfter413(context)) continue;
+        await completeBiliEventBatch(context);
+        console.warn("[OpenBiliClaw] One Bili event exceeded the backend batch limit");
+        continue;
+      }
+      if (response.status === 409) {
+        await completeBiliEventBatch(context);
+        return;
+      }
+      if (!response.ok) return;
+      let uninitialized = false;
+      try {
+        uninitialized = flushResponseReportsUninitialized(await response.json());
+      } catch {
+        // Non-JSON success response; the backend has accepted the batch.
+      }
+      if (uninitialized) return;
+      await completeBiliEventBatch(context);
+    }
+  } catch {
+    // Keep the scoped inflight batch durable for the next wake or reconnect.
+  } finally {
+    biliEventFlushInProgress = false;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Alarm & lifecycle
 // ---------------------------------------------------------------------------
@@ -657,6 +746,12 @@ async function startServiceWorkerAfterRecovery(): Promise<void> {
   await runtimeStreamReady;
   startPlatformTaskPolling();
   startCookieSync();
+  startBiliSessionWatcher(async () => {
+    cancelBiliTaskForSessionChange();
+    await getBiliRequestContext();
+    runtimeSocket?.close();
+  });
+  void flushBiliEvents();
 }
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -884,7 +979,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message.action === "BILI_TASK_RESULT") {
-    void handleBiliTaskResult(message.data as BiliTaskResult)
+      void handleBiliTaskResult(message.data as BiliTaskResult, sender.tab?.id ?? -1)
       .then(() => {
         sendResponse({ ok: true });
       })
@@ -908,6 +1003,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return;
     }
     const event = message.data as BehaviorEvent;
+    if (event?.source_platform === "bilibili") {
+      const context = await getBiliRequestContext();
+      if (!context) {
+        sendResponse({ ok: false, error: "bili_session_unavailable" });
+        return;
+      }
+      const sanitized = sanitizeBiliBehaviorEvent({ ...event, source_platform: "bilibili" });
+      if (!sanitized) {
+        sendResponse({ ok: true, dropped: true });
+        return;
+      }
+      const result = await enqueueBiliEvent(sanitized, context);
+      sendResponse({ ok: true, ...(result.accepted ? {} : { dropped: true }) });
+      if (result.length >= BUFFER_MAX_SIZE || shouldFlushImmediately(event)) {
+        void flushBiliEvents();
+      }
+      return;
+    }
     return enqueueEventWithDurableAck(event, sendResponse, (length) => {
       if (length >= BUFFER_MAX_SIZE || shouldFlushImmediately(event)) {
         void flushEvents();
@@ -936,6 +1049,7 @@ if (typeof chrome !== "undefined" && chrome.alarms?.onAlarm) {
     }
     if (alarm.name === FLUSH_ALARM_NAME) {
       void (async () => {
+        await flushBiliEvents();
         await bufferReady();
         if (getBufferLength() === 0 && !backendUninitialized) {
           await recoverParkedEventsForFlush();

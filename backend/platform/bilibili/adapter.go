@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -36,8 +37,15 @@ var (
 	errInvalidAccountID       = errors.New("Bilibili account ID must be a positive decimal string")
 	errInvalidCandidate       = errors.New("Bilibili candidate is missing a valid video identity or title")
 	ErrUnsupportedPlatform    = errors.New("event does not belong to the Bilibili source")
-	credentialTextPattern     = regexp.MustCompile(`(?i)(cookie|sessdata|bili[_-]?jct|csrf(?:token)?|access[_-]?token|authorization)\s*[:=]\s*[^\s&]+`)
+	credentialHeaderPattern   = regexp.MustCompile(`(?i)\b(authorization|cookie|set-cookie)\s*[:=]\s*[^\r\n]*`)
+	credentialValuePattern    = regexp.MustCompile(`(?i)\b(sessdata|bili[_-]?jct|csrf(?:token)?|(?:access|refresh|id)[_-]?token|token|sign(?:ature)?)\s*[:=]\s*[^\s&;,]+`)
+	bearerValuePattern        = regexp.MustCompile(`(?i)\bbearer\s+[^\s,;]+`)
 	videoIDPattern            = regexp.MustCompile(`^(?:BV[A-Za-z0-9]{10}|av[0-9]{1,20})$`)
+	episodeIDPattern          = regexp.MustCompile(`^ep[1-9][0-9]{0,19}$`)
+	seasonIDPattern           = regexp.MustCompile(`^ss[1-9][0-9]{0,19}$`)
+	videoPathPattern          = regexp.MustCompile(`^/video/(BV[A-Za-z0-9]{10}|av[0-9]{1,20})/?$`)
+	episodePathPattern        = regexp.MustCompile(`^/bangumi/play/(ep[1-9][0-9]{0,19})/?$`)
+	seasonPathPattern         = regexp.MustCompile(`^/bangumi/play/(ss[1-9][0-9]{0,19})/?$`)
 	plainDecimalPattern       = regexp.MustCompile(`^[0-9]{1,20}$`)
 	allowedEventActionPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 	safePlatformIDPattern     = regexp.MustCompile(`^[A-Za-z0-9._:-]+$`)
@@ -93,17 +101,24 @@ func NormalizeCandidate(raw json.RawMessage) (CandidateInput, error) {
 		return CandidateInput{}, errInvalidCandidate
 	}
 
-	platformItemID := firstString(fields, "bvid", "id")
-	if !videoIDPattern.MatchString(platformItemID) {
-		platformItemID = ""
-	}
-	if platformItemID == "" {
-		if aid := decimalField(fields, "aid"); aid != "" {
-			platformItemID = "av" + aid
+	platformItemID := ""
+	kind := "video"
+	if epid := decimalField(fields, "epid"); epid != "" && epid != "0" {
+		platformItemID = "ep" + epid
+		kind = "bangumi"
+	} else {
+		platformItemID = firstString(fields, "bvid", "id")
+		if !videoIDPattern.MatchString(platformItemID) {
+			platformItemID = ""
 		}
-	}
-	if !videoIDPattern.MatchString(platformItemID) {
-		return CandidateInput{}, errInvalidCandidate
+		if platformItemID == "" {
+			if aid := decimalField(fields, "aid"); aid != "" {
+				platformItemID = "av" + aid
+			}
+		}
+		if !videoIDPattern.MatchString(platformItemID) {
+			return CandidateInput{}, errInvalidCandidate
+		}
 	}
 
 	title := boundedText(firstString(fields, "title"), 512)
@@ -165,9 +180,9 @@ func NormalizeCandidate(raw json.RawMessage) (CandidateInput, error) {
 
 	return CandidateInput{
 		PlatformItemID: platformItemID,
-		Kind:           "video",
+		Kind:           kind,
 		Visibility:     "public",
-		URL:            "https://www.bilibili.com/video/" + platformItemID,
+		URL:            candidateURL(platformItemID),
 		Title:          title,
 		Description:    description,
 		PublishedAtMs:  published,
@@ -203,9 +218,6 @@ func NormalizeEvent(raw json.RawMessage) (EventInput, error) {
 		metadata["title"] = title
 	}
 	legacyMetadata := objectField(fields, "metadata")
-	if itemID := firstString(legacyMetadata, "content_id", "contentId", "bvid"); safePlatformID(itemID) {
-		metadata["platformItemId"] = itemID
-	}
 	if feedback := firstString(legacyMetadata, "feedback_type"); allowedEventActionPattern.MatchString(feedback) {
 		metadata["feedbackType"] = feedback
 	}
@@ -218,8 +230,17 @@ func NormalizeEvent(raw json.RawMessage) (EventInput, error) {
 	if kind := firstString(legacyMetadata, "comment_kind"); kind == "danmaku" || kind == "comment" {
 		metadata["commentKind"] = kind
 	}
-	if query := firstString(legacyMetadata, "query", "keyword"); query != "" {
-		metadata["query"] = redactCredentialText(query)
+	if itemID := bilibiliItemIDFromURL(firstString(fields, "url")); itemID != "" {
+		metadata["platformItemId"] = itemID
+	}
+	if watchSeconds, ok := secondsField(fields, legacyMetadata, "watch_seconds", "watchSeconds", "progress_seconds", "progressSeconds"); ok {
+		metadata["watchSeconds"] = watchSeconds
+	}
+	if durationSeconds, ok := secondsField(fields, legacyMetadata, "video_duration_seconds", "videoDurationSeconds", "duration_seconds", "durationSeconds"); ok {
+		metadata["videoDurationSeconds"] = durationSeconds
+	}
+	if seek, ok := boolField(fields, legacyMetadata, "seek", "is_seek", "isSeek"); ok && seek {
+		metadata["seek"] = true
 	}
 	if pageType := firstString(objectField(fields, "context"), "pageType", "page_type"); allowedEventActionPattern.MatchString(pageType) {
 		metadata["pageType"] = pageType
@@ -373,12 +394,71 @@ func safePublicBilibiliURL(value string) string {
 	return parsed.String()
 }
 
+func candidateURL(platformItemID string) string {
+	if episodeIDPattern.MatchString(platformItemID) || seasonIDPattern.MatchString(platformItemID) {
+		return "https://www.bilibili.com/bangumi/play/" + platformItemID
+	}
+	return "https://www.bilibili.com/video/" + platformItemID
+}
+
+func bilibiliItemIDFromURL(value string) string {
+	safeURL := safePublicBilibiliURL(value)
+	if safeURL == "" {
+		return ""
+	}
+	parsed, err := url.Parse(safeURL)
+	if err != nil {
+		return ""
+	}
+	for _, pattern := range []*regexp.Regexp{videoPathPattern, episodePathPattern, seasonPathPattern} {
+		if match := pattern.FindStringSubmatch(parsed.Path); len(match) == 2 {
+			return match[1]
+		}
+	}
+	return ""
+}
+
+func secondsField(fields, fallback map[string]json.RawMessage, keys ...string) (json.Number, bool) {
+	for _, candidate := range []map[string]json.RawMessage{fields, fallback} {
+		value := firstString(candidate, keys...)
+		if value == "" {
+			continue
+		}
+		seconds, err := strconv.ParseFloat(value, 64)
+		if err == nil && !math.IsNaN(seconds) && !math.IsInf(seconds, 0) && seconds >= 0 && seconds <= 7*24*60*60 {
+			if math.Trunc(seconds) == seconds {
+				return json.Number(strconv.FormatInt(int64(seconds), 10)), true
+			}
+			return json.Number(strconv.FormatFloat(seconds, 'f', -1, 64)), true
+		}
+	}
+	return "", false
+}
+
+func boolField(fields, fallback map[string]json.RawMessage, keys ...string) (bool, bool) {
+	for _, candidate := range []map[string]json.RawMessage{fields, fallback} {
+		for _, key := range keys {
+			if len(candidate[key]) == 0 {
+				continue
+			}
+			var value bool
+			if json.Unmarshal(candidate[key], &value) == nil {
+				return value, true
+			}
+		}
+	}
+	return false, false
+}
+
 func safePlatformID(value string) bool {
 	return len(value) <= 128 && safePlatformIDPattern.MatchString(value)
 }
 
 func redactCredentialText(value string) string {
-	return strings.TrimSpace(credentialTextPattern.ReplaceAllString(value, "$1=[redacted]"))
+	value = credentialHeaderPattern.ReplaceAllString(value, "$1=[redacted]")
+	value = bearerValuePattern.ReplaceAllString(value, "Bearer [redacted]")
+	value = credentialValuePattern.ReplaceAllString(value, "$1=[redacted]")
+	return strings.TrimSpace(value)
 }
 
 func boundedText(value string, limit int) string {

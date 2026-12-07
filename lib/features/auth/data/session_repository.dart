@@ -609,6 +609,7 @@ class SessionRepository
     int generation, {
     ApiAppCredentials? app,
     String? device,
+    String? expectedMid,
   }) async {
     final nav = await client.getNav(context: context);
     if (generation != _generation) return;
@@ -619,6 +620,12 @@ class SessionRepository
       throw const ApiFailure(
         ApiFailureCategory.authentication,
         'login_validate',
+      );
+    }
+    if (expectedMid != null && nav.mid != expectedMid) {
+      throw const ApiFailure(
+        ApiFailureCategory.authentication,
+        'paired_account_mismatch',
       );
     }
     AppSessionCredentials? appCredentials;
@@ -768,7 +775,20 @@ class SessionRepository
   Future<void> completeWebLogin(
     WebLoginAttempt attempt,
     List<LoginCookie> cookies,
-  ) async {
+  ) => _completeWebLogin(attempt, cookies);
+
+  @override
+  Future<void> completeWebLoginForAccount(
+    WebLoginAttempt attempt,
+    List<LoginCookie> cookies, {
+    required String expectedMid,
+  }) => _completeWebLogin(attempt, cookies, expectedMid: expectedMid);
+
+  Future<void> _completeWebLogin(
+    WebLoginAttempt attempt,
+    List<LoginCookie> cookies, {
+    String? expectedMid,
+  }) async {
     if (_disposed || !identical(attempt, _webAttempt)) return;
     _webAttempt = null;
     final generation = ++_generation;
@@ -817,6 +837,7 @@ class SessionRepository
           deadline: _clock().add(const Duration(seconds: 25)),
         ),
         generation,
+        expectedMid: expectedMid,
       );
     } on ApiFailure catch (error) {
       if (generation == _generation &&

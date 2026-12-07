@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 
 // Publish the shared roster on globalThis BEFORE popup-init-control evaluates,
 // so INIT_SOURCE_OPTIONS derives from SourceStatus.SOURCE_KEYS exactly as it
@@ -64,8 +65,27 @@ test("checklist marks hard prereqs and surfaces hints when missing", () => {
   assert.equal(bili?.hard, true);
   assert.equal(bili?.ok, false);
   assert.ok(bili?.hint.length > 0);
+  assert.ok(bili?.hint.includes("批准本机 Cookie 交接后"));
+  assert.ok(bili?.hint.includes("可直接取消勾选"));
   assert.equal(llm?.hard, true);
   assert.equal(llm?.ok, false);
+});
+
+test("Bilibili Cookie handoff copy is accurate in all popup locales", () => {
+  const source = "在 BiliSail 中打开并批准本机 Cookie 交接后，扩展才会读取并发送 B 站 API 所需 Cookie；不想接 B 站可直接取消勾选。";
+  const expected: Record<string, string> = {
+    "zh-Hans": source,
+    "zh-Hant": "在 BiliSail 中開啟並核准本機 Cookie 交接後，擴充套件才會讀取並傳送 B 站 API 所需 Cookie；不想連接 B 站可直接取消勾選。",
+    en: "Sign in to bilibili.com in your browser. The extension reads and sends only the required Bilibili API cookies to the local backend after you open and approve the BiliSail local cookie handoff. Uncheck Bilibili if you don't want to connect it.",
+  };
+
+  for (const [locale, translation] of Object.entries(expected)) {
+    const dictionary = JSON.parse(readFileSync(
+      new URL(`../build-inputs/i18n/ui/${locale}.json`, import.meta.url),
+      "utf8",
+    )) as { messages: Record<string, string> };
+    assert.equal(dictionary.messages[source], translation, `${locale} copy`);
+  }
 });
 
 test("embeddingPullProgressView reports live bge-m3 pull percent + label", () => {
