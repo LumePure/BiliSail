@@ -1,8 +1,11 @@
 import { apiUrl } from "./backend-endpoint.ts";
-import { authenticatedFetch } from "./auth.ts";
+import { authenticatedFetch, ensureSession, getSessionToken } from "./auth.ts";
+import { isBiliSailDesktopExtension } from "../../popup/bilisail-desktop.js";
+import { normalizeBiliMid, readAuthenticatedBiliMid } from "./bili-identity.ts";
+
+export { normalizeBiliMid } from "./bili-identity.ts";
 
 const SESSION_STORAGE_KEY = "obc_bili_session_scope_v1";
-const BILIBILI_NAV_URL = "https://api.bilibili.com/x/web-interface/nav";
 const AUTH_COOKIE_NAMES = new Set(["SESSDATA", "DedeUserID", "bili_jct"]);
 
 export interface BiliSessionState {
@@ -23,11 +26,6 @@ interface StoredBiliSession extends BiliSessionState {
 interface StorageLocalLike {
   get?: (key: string, callback: (items: Record<string, unknown>) => void) => void;
   set?: (items: Record<string, unknown>, callback?: () => void) => void;
-}
-
-interface BiliNavPayload {
-  code?: number;
-  data?: { isLogin?: boolean; mid?: string | number };
 }
 
 let contextTail: Promise<void> = Promise.resolve();
@@ -72,16 +70,6 @@ function storageSet(items: Record<string, unknown>): Promise<void> {
   });
 }
 
-export function normalizeBiliMid(value: unknown): string | null {
-  if (typeof value === "number") {
-    if (!Number.isSafeInteger(value) || value < 0) return null;
-    return String(value);
-  }
-  if (typeof value !== "string" || !/^\d+$/.test(value)) return null;
-  const normalized = value.replace(/^0+(?=\d)/, "");
-  return normalized;
-}
-
 export function advanceBiliSession(
   previous: BiliSessionState | null,
   mid: string,
@@ -101,28 +89,6 @@ export function biliSessionHeaders(state: BiliSessionState): Record<string, stri
     "X-Bili-Account-MID": state.mid,
     "X-Bili-Session-Epoch": String(state.epoch),
   };
-}
-
-async function readAuthenticatedBiliMid(
-  fetchImpl: typeof fetch,
-): Promise<string | null> {
-  try {
-    const response = await fetchImpl(BILIBILI_NAV_URL, {
-      method: "GET",
-      credentials: "include",
-      cache: "no-store",
-      redirect: "error",
-      signal: AbortSignal.timeout(5_000),
-    });
-    if (!response.ok) return null;
-    const payload = await response.json() as BiliNavPayload;
-    if (payload.code !== 0) return null;
-    if (payload.data?.isLogin !== true) return "0";
-    const mid = normalizeBiliMid(payload.data.mid);
-    return mid && mid !== "0" ? mid : null;
-  } catch {
-    return null;
-  }
 }
 
 function normalizeStored(value: unknown): StoredBiliSession | null {
@@ -164,11 +130,26 @@ async function resolveBiliRequestContext(
 
   try {
     await storageSet({ [SESSION_STORAGE_KEY]: context });
-    const response = await authenticatedFetch(sessionUrl, {
+    const init = {
       method: "POST",
       headers: biliSessionHeaders(context),
       signal: AbortSignal.timeout(5_000),
-    }, fetchImpl);
+    };
+    if (isBiliSailDesktopExtension()) {
+      // A logged-out browser can invalidate its previous server epoch, but
+      // never propose pairing or obtain a new token on behalf of a guest.
+      if (mid === "0") {
+        const token = await getSessionToken();
+        if (token) await fetchImpl(sessionUrl, {
+          ...init,
+          headers: { ...init.headers, Authorization: `Bearer ${token}` },
+          redirect: "error",
+        });
+        return null;
+      }
+      if (!(await ensureSession({ fetchImpl, biliMid: mid }))) return null;
+    }
+    const response = await authenticatedFetch(sessionUrl, init, fetchImpl, mid);
     return response.status === 204 ? context : null;
   } catch {
     return null;

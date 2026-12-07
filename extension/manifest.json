@@ -2,6 +2,7 @@
     "manifest_version": 3,
     "name": "OpenBiliClaw",
     "version": "0.3.241",
+    "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxDvrXifLF88DUSxtRgwHhqtVhoHAEfqqIpN08ysNUdZR1DKPr4FXpS5+WiTTrxavvzijAm6OLQhnnv2nvhCuwoijrpwaNFfHdR+LNtfOYABKMWo//OI4Qy+B0lxGFQQzKvOlYkHHZ57BMDC7i+qD/zxyxa0gvhLDqtpXDh3g3JVGOkggD7GGBTcSAJM+8skG6p1+ZJkpOy2GUCAWTM2/ftAE9cPmU3pFzpQPEmKLb/iK3LmjtXh9FcUZN29bA+pHH1warKPFCiUUY6s/qrNkakM+w+8eec8BYfflny77cdbTdKXH7mJJUnIi5fkOf5jgZKYiuBHCfEZdUPFtbBBJQQIDAQAB",
     "description": "跨平台内容发现 AI Agent — 行为采集、画像与智能推荐",
     "permissions": [
         "activeTab",

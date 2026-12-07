@@ -1,9 +1,16 @@
 /** Device-key exchange and Bearer-authenticated extension HTTP requests. */
 
 import { apiUrl } from "./backend-endpoint.ts";
+import { BILISAIL_DESKTOP_ENDPOINT, isBiliSailDesktopExtension } from "../../popup/bilisail-desktop.js";
+import {
+  clearManagedDesktopSession,
+  ensureManagedDesktopConnection,
+  readManagedDesktopToken,
+  resetManagedDesktopPairingForTests,
+} from "./bili-desktop-pairing.ts";
 import {
   clearLegacyCredentials,
-  clearSession,
+  clearSession as clearLegacySession,
   getDeviceKey,
   loadSession,
   saveSession,
@@ -16,6 +23,7 @@ type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Respo
 interface EnsureSessionOptions {
   force?: boolean;
   fetchImpl?: FetchLike;
+  biliMid?: string;
 }
 
 let refreshInFlight: Promise<string | null> | null = null;
@@ -25,6 +33,7 @@ function sessionUsable(expiresAt: number, skewSeconds = 0): boolean {
 }
 
 export async function getSessionToken(): Promise<string | null> {
+  if (isBiliSailDesktopExtension()) return readManagedDesktopToken();
   const session = await loadSession();
   return session && sessionUsable(session.expires_at) ? session.token : null;
 }
@@ -61,6 +70,9 @@ async function exchangeDeviceKey(fetchImpl: FetchLike): Promise<string | null> {
 }
 
 export async function ensureSession(options: EnsureSessionOptions = {}): Promise<string | null> {
+  if (isBiliSailDesktopExtension()) {
+    return (await ensureManagedDesktopConnection(options)).session?.token ?? null;
+  }
   const force = options.force === true;
   const current = await loadSession();
   if (!force && current && sessionUsable(current.expires_at, SESSION_REFRESH_SKEW_SECONDS)) {
@@ -77,10 +89,11 @@ export async function ensureSession(options: EnsureSessionOptions = {}): Promise
 async function refreshAfterUnauthorized(
   rejectedToken: string | null,
   fetchImpl: FetchLike,
+  biliMid?: string,
 ): Promise<string | null> {
   const current = await getSessionToken();
   if (current && current !== rejectedToken) return current;
-  return ensureSession({ force: true, fetchImpl });
+  return ensureSession({ force: true, fetchImpl, biliMid });
 }
 
 function withBearer(init: RequestInit, token: string | null): RequestInit {
@@ -94,22 +107,33 @@ export async function authenticatedFetch(
   url: string | URL,
   init: RequestInit = {},
   fetchImpl: FetchLike = globalThis.fetch.bind(globalThis),
+  biliMid?: string,
 ): Promise<Response> {
-  const token = await ensureSession({ fetchImpl });
-  const first = await fetchImpl(url, withBearer(init, token));
+  const desktop = isBiliSailDesktopExtension();
+  const { scheme, host, port } = BILISAIL_DESKTOP_ENDPOINT;
+  if (desktop && new URL(url).origin !== `${scheme}://${host}:${port}`) {
+    throw new Error("Desktop extension requests require the built-in loopback endpoint");
+  }
+  const token = await ensureSession({ fetchImpl, biliMid });
+  const request = desktop ? { ...init, redirect: "error" as const } : init;
+  const first = await fetchImpl(url, withBearer(request, token));
   if (first.status !== 401 || !token) return first;
 
-  const refreshed = await refreshAfterUnauthorized(token, fetchImpl);
+  const refreshed = await refreshAfterUnauthorized(token, fetchImpl, biliMid);
   if (!refreshed) return first;
-  return fetchImpl(url, withBearer(init, refreshed));
+  return fetchImpl(url, withBearer(request, refreshed));
 }
 
 export async function autoLogin(): Promise<boolean> {
   return (await ensureSession()) !== null;
 }
 
-export { clearSession } from "./token-store.ts";
+export async function clearSession(): Promise<void> {
+  if (isBiliSailDesktopExtension()) clearManagedDesktopSession();
+  else await clearLegacySession();
+}
 
 export function __resetAuthForTests(): void {
   refreshInFlight = null;
+  resetManagedDesktopPairingForTests();
 }

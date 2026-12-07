@@ -207,6 +207,9 @@ if (isFirefox || isSafari) {
     merged[key] = value;
     if (key === "name") merged.version = chromeManifest.version;
   }
+  // The pinned public key defines the desktop Chromium pairing Origin only.
+  // Firefox keeps its gecko.id and Safari keeps its converter-managed identity.
+  delete merged.key;
   await writeFile(
     resolve(root, `${outDir}/manifest.json`),
     `${JSON.stringify(merged, null, 4)}\n`,

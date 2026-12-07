@@ -1,4 +1,5 @@
 import { getBackendBaseUrl } from "./popup-backend-config.js";
+import { isBiliSailDesktopExtension, readBiliSailDesktopConnection } from "./bilisail-desktop.js";
 
 export const DEVICE_KEY_STORAGE_KEY = "obc_extension_device_key";
 export const SESSION_STORAGE_KEY = "obc_auth_session";
@@ -88,6 +89,7 @@ export async function clearPopupSession() {
 }
 
 export async function readPopupSessionToken() {
+  if (isBiliSailDesktopExtension()) return (await readBiliSailDesktopConnection()).token;
   const session = await loadSession();
   return session && session.expires_at > Date.now() / 1000 ? session.token : null;
 }
@@ -151,6 +153,7 @@ async function exchange(options = {}, keyOverride = "") {
 }
 
 export async function ensurePopupSession(options = {}) {
+  if (isBiliSailDesktopExtension()) return (await readBiliSailDesktopConnection(options.force === true)).token;
   const session = await loadSession();
   if (!options.force && session && session.expires_at > Date.now() / 1000 + REFRESH_SKEW_SECONDS) {
     return session.token;
@@ -163,6 +166,7 @@ export async function ensurePopupSession(options = {}) {
 }
 
 export async function pairDeviceKey(key, options = {}) {
+  if (isBiliSailDesktopExtension()) throw new Error("desktop_pairing_managed");
   const normalized = String(key || "").trim();
   if (!normalized) throw new Error("missing_device_key");
   cachedSession = null;

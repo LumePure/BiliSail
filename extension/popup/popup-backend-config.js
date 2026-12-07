@@ -14,6 +14,11 @@
  * choices).
  */
 
+import {
+  BILISAIL_DESKTOP_ENDPOINT,
+  isBiliSailDesktopExtension,
+} from "./bilisail-desktop.js";
+
 export const DEFAULT_BACKEND_HOST = "127.0.0.1";
 export const DEFAULT_BACKEND_PORT = 8420;
 export const DEFAULT_BACKEND_SCHEME = "http";
@@ -126,6 +131,7 @@ function installStorageChangeListener() {
 }
 
 async function ensureLoaded() {
+  if (isBiliSailDesktopExtension()) return { ...BILISAIL_DESKTOP_ENDPOINT };
   if (initialized) return cached;
   if (initPromise) return initPromise;
   initPromise = (async () => {
@@ -216,6 +222,7 @@ export function isValidBackendHost(value) {
 }
 
 export async function updateBackendEndpoint(scheme, host, port, options = {}) {
+  if (isBiliSailDesktopExtension()) return { ...BILISAIL_DESKTOP_ENDPOINT };
   if (scheme !== "http" && scheme !== "https") {
     throw new Error("invalid_backend_scheme");
   }
@@ -260,6 +267,7 @@ export async function updateBackendEndpoint(scheme, host, port, options = {}) {
 }
 
 export async function updateBackendPort(value) {
+  if (isBiliSailDesktopExtension()) return { ...BILISAIL_DESKTOP_ENDPOINT };
   if (!isValidBackendPort(value)) {
     throw new Error("端口必须是 1-65535 的整数");
   }
@@ -294,6 +302,7 @@ export async function updateBackendPort(value) {
 }
 
 export function onBackendEndpointChange(callback) {
+  if (isBiliSailDesktopExtension()) return () => {};
   subscribers.add(callback);
   installStorageChangeListener();
   void ensureLoaded();
