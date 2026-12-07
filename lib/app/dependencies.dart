@@ -783,12 +783,16 @@ class AppDependencies {
             currentSessionScope: () => session.accountScope,
           ),
         ),
-        videoSourceInteractionReporterProvider.overrideWith(
-          (ref) =>
-              (target, actions) => ref
-                  .read(biliRecommendationControllerProvider.notifier)
-                  .recordUserInteractions(videoId: target.id, actions: actions),
-        ),
+        if (goBackendClient != null)
+          videoSourceInteractionReporterProvider.overrideWith(
+            (ref) =>
+                (target, actions) => ref
+                    .read(biliRecommendationControllerProvider.notifier)
+                    .recordUserInteractions(
+                      videoId: target.id,
+                      actions: actions,
+                    ),
+          ),
         searchQuerySourceReporterProvider.overrideWith(
           (ref) => ref
               .read(biliRecommendationControllerProvider.notifier)

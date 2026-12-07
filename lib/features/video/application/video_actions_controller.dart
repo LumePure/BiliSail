@@ -142,11 +142,13 @@ class VideoActionsController extends Notifier<VideoActionsState> {
       await operation(repo, _cancellation);
       if (!_current(generation, scope)) return false;
       var message = '操作成功';
-      if (sourceActions.isNotEmpty) {
-        final reporter = ref.read(videoSourceInteractionReporterProvider);
+      final reporter = sourceActions.isEmpty
+          ? null
+          : ref.read(videoSourceInteractionReporterProvider);
+      if (reporter != null) {
         var synced = false;
         try {
-          synced = await reporter?.call(target, sourceActions) ?? false;
+          synced = await reporter(target, sourceActions);
         } on Object {
           // A learning-service outage must not change the Bilibili write result.
         }
