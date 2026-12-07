@@ -740,6 +740,12 @@ class AppDependencies {
       requests,
       accountScope: () => session.accountScope,
     );
+    final recommendationHistoryRepository = ApiLibraryRepository(
+      WatchHistoryClient(api),
+      requests,
+      accountScope: () => session.accountScope,
+      enrichHistory: false,
+    );
     final profileRepository = ApiProfileRepository(
       ProfileClient(api),
       requests,
@@ -777,7 +783,7 @@ class AppDependencies {
             rankingRepository: feedRepository,
             searchRepository: searchRepository,
             videoExtras: videoExtras,
-            library: watchHistoryRepository,
+            library: recommendationHistoryRepository,
             favoritesRepository: homeRepository,
             followingRepository: profileRepository,
             currentSessionScope: () => session.accountScope,

@@ -578,7 +578,7 @@ final class _BiliRecommendationPanelState
                   style: Theme.of(context).textTheme.titleSmall,
                 ),
                 const SizedBox(height: 6),
-                const Text('仅同步当前已验证 MID 的最近一页历史、收藏与关注；记录保留账号范围。'),
+                const Text('同步 B 站当前提供的历史、默认和自建收藏夹、关注列表。已保存的条目在取消后仍会保留。'),
                 if (state.sourceSyncProgress != null) ...[
                   const SizedBox(height: 8),
                   Text(state.sourceSyncProgress!),

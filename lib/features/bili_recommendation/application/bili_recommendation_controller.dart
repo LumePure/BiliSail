@@ -293,20 +293,33 @@ final class BiliRecommendationController
   void cancelSourceSync() => _sourceSyncCancellation?.cancel();
 
   Future<void> syncSourceInputs() async {
-    if (state.syncingSources) return;
     final account = _currentAccount();
     if (account == null) {
       state = state.copyWith(errorMessage: '请先登录 BiliSail');
       return;
     }
+    if (state.syncingSources && state.accountId == account.accountId) return;
+    final session = ref.read(biliRecommendationSessionProvider);
+    final epoch = session.sessionEpoch;
+    RequestCancellation? sourceCancellation;
+    final history = <String>{};
+    final favorites = <String>{};
+    final following = <String>{};
+    String totals() =>
+        '历史 ${history.length} 条、收藏 ${favorites.length} 条、关注 ${following.length} 人';
+    bool current() =>
+        ref.mounted &&
+        session.sessionEpoch == epoch &&
+        state.accountId == account.accountId &&
+        _isCurrent(account);
     state = _accountState(account).copyWith(
       syncingSources: true,
       sourceSyncProgress: '准备读取历史、收藏和关注',
       clearError: true,
     );
     try {
-      final result = await _withCurrentAccount(account, (cancellation) async {
-        _sourceSyncCancellation = cancellation;
+      final profile = await _withCurrentAccount(account, (cancellation) async {
+        sourceCancellation = _sourceSyncCancellation = cancellation;
         final adapter = ref.read(biliSailDataAdapterFactoryProvider)(account);
         final repository = ref.read(biliRecommendationRepositoryProvider);
         await repository.ensureAccount(
@@ -314,73 +327,99 @@ final class BiliRecommendationController
           cancellation: cancellation,
         );
 
-        state = state.copyWith(sourceSyncProgress: '读取最近观看记录');
-        final history = await adapter.history(cancellation: cancellation);
-        await repository.ingestCandidates(
-          account: account,
-          candidates: history.items,
-          cancellation: cancellation,
-        );
-        final events = [
-          for (final candidate in history.items) ?_historyWatchEvent(candidate),
+        void checkActive() {
+          if (!current() || cancellation.isCancelled) {
+            throw const _AccountOperationCancelled();
+          }
+        }
+
+        final seenEvents = <String>{};
+        final sources = [
+          ('历史', adapter.historyPages(cancellation: cancellation), history),
+          ('收藏', adapter.favoritePages(cancellation: cancellation), favorites),
+          ('关注', adapter.followingPages(cancellation: cancellation), following),
         ];
-        await repository.recordSourceEvents(
+        for (final (label, pages, synced) in sources) {
+          checkActive();
+          state = state.copyWith(
+            sourceSyncProgress: '正在同步$label，已保存 ${totals()}',
+          );
+          await for (final page in pages) {
+            checkActive();
+            final pending = <String, BiliSailSourceCandidate>{};
+            for (final candidate in page.items) {
+              if (!synced.contains(candidate.platformItemId)) {
+                pending.putIfAbsent(candidate.platformItemId, () => candidate);
+              }
+            }
+            if (pending.isNotEmpty) {
+              await repository.ingestCandidates(
+                account: account,
+                candidates: pending.values.toList(growable: false),
+                cancellation: cancellation,
+              );
+              synced.addAll(pending.keys);
+            }
+            checkActive();
+            if (identical(synced, history)) {
+              final events = <BiliSailBehaviorEvent>[];
+              for (final candidate in page.items) {
+                final event = _historyWatchEvent(candidate);
+                if (event != null && seenEvents.add(event.platformEventId)) {
+                  events.add(event);
+                }
+              }
+              if (events.isNotEmpty) {
+                await repository.recordSourceEvents(
+                  account: account,
+                  events: events,
+                  cancellation: cancellation,
+                );
+              }
+            }
+            checkActive();
+            state = state.copyWith(
+              sourceSyncProgress: '正在同步$label，已保存 ${totals()}',
+            );
+          }
+        }
+        checkActive();
+        state = state.copyWith(sourceSyncProgress: '正在更新画像，已保存 ${totals()}');
+        return repository.loadProfile(
           account: account,
-          events: events,
           cancellation: cancellation,
-        );
-
-        state = state.copyWith(sourceSyncProgress: '读取收藏条目');
-        final favorites = await adapter.favorites(cancellation: cancellation);
-        await repository.ingestCandidates(
-          account: account,
-          candidates: favorites.items,
-          cancellation: cancellation,
-        );
-
-        state = state.copyWith(sourceSyncProgress: '读取已关注 UP 主');
-        final following = await adapter.following(cancellation: cancellation);
-        await repository.ingestCandidates(
-          account: account,
-          candidates: following.items,
-          cancellation: cancellation,
-        );
-        final profile = await repository.loadProfile(
-          account: account,
-          cancellation: cancellation,
-        );
-        return (
-          history.items.length,
-          favorites.items.length,
-          following.items.length,
-          profile,
         );
       });
-      if (_isCurrent(account)) {
+      if (current()) {
         state = state.copyWith(
-          profile: result.$4,
+          profile: profile,
           syncingSources: false,
-          sourceSyncProgress:
-              '已同步：历史 ${result.$1} 条、收藏 ${result.$2} 条、关注 ${result.$3} 条',
+          sourceSyncProgress: '同步完成：${totals()}',
           clearError: true,
         );
       }
     } on _AccountOperationCancelled {
-      if (_isCurrent(account)) {
+      if (current()) {
         state = state.copyWith(
           syncingSources: false,
-          sourceSyncProgress: '已取消同步',
+          sourceSyncProgress: '已取消同步，已保存 ${totals()}',
         );
+      } else if (ref.mounted &&
+          identical(_sourceSyncCancellation, sourceCancellation)) {
+        _clearCancelledAccount(account);
       }
     } on Object catch (error) {
-      if (_isCurrent(account)) {
+      if (current()) {
         state = state.copyWith(
           syncingSources: false,
+          sourceSyncProgress: '同步中断，已保存 ${totals()}',
           errorMessage: _message(error),
         );
       }
     } finally {
-      _sourceSyncCancellation = null;
+      if (identical(_sourceSyncCancellation, sourceCancellation)) {
+        _sourceSyncCancellation = null;
+      }
     }
   }
 
