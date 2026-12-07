@@ -152,6 +152,8 @@ import { handleE2ERuntimeEvent } from "./e2e-runner.ts";
 // the import when test files load these dispatchers directly. esbuild
 // bundles either extension, so production builds are unaffected.
 import { apiUrl, onBackendEndpointChange, wsUrl } from "../shared/backend-endpoint.ts";
+import { biliSailConnectionLabel, isBiliSailDesktopExtension } from "../../popup/bilisail-desktop.js";
+import { ensureManagedDesktopConnection } from "../shared/bili-desktop-pairing.ts";
 import {
   authenticatedFetch,
   clearSession,
@@ -522,6 +524,7 @@ async function connectRuntimeStream(): Promise<void> {
   try {
     if (!(await isBackendAlive())) {
       setBackendBadge(false);
+      if (isBiliSailDesktopExtension()) void chrome.action.setTitle({ title: biliSailConnectionLabel("offline") });
       scheduleWsReconnect();
       return;
     }
@@ -530,13 +533,23 @@ async function connectRuntimeStream(): Promise<void> {
     let socketBiliContext: BiliRequestContext | null;
     try {
       const context = await getBiliRequestContext();
+      if (isBiliSailDesktopExtension() && !context) {
+        const { state } = await ensureManagedDesktopConnection();
+        setBackendBadge(false);
+        void chrome.action.setTitle({ title: biliSailConnectionLabel(state) });
+        scheduleWsReconnect();
+        return;
+      }
       const pairingToken = await ensureSession();
       if (!pairingToken) {
         setBackendBadge(false);
         scheduleWsReconnect();
         return;
       }
-      const url = new URL(await wsUrl("/runtime-stream?client=background", pairingToken));
+      const socketURL = isBiliSailDesktopExtension()
+        ? await wsUrl("/runtime-stream?client=background", pairingToken)
+        : await wsUrl("/runtime-stream?client=background", await ensureSession());
+      const url = new URL(socketURL);
       socketBiliContext = context ? { ...context, pairingToken } : null;
       if (context) {
         url.searchParams.set("mid", context.mid);
@@ -552,7 +565,11 @@ async function connectRuntimeStream(): Promise<void> {
 
     socket.onopen = () => {
       setBackendBadge(true);
-      void refreshInitBadge();
+      if (isBiliSailDesktopExtension()) {
+        void chrome.action.setTitle({ title: biliSailConnectionLabel("connected") });
+      } else {
+        void refreshInitBadge();
+      }
     };
 
     socket.onmessage = (msg) => {
@@ -572,6 +589,7 @@ async function connectRuntimeStream(): Promise<void> {
     socket.onclose = () => {
       if (runtimeSocket !== socket) return;
       runtimeSocket = null;
+      if (isBiliSailDesktopExtension()) void clearSession();
       scheduleWsReconnect();
     };
 
@@ -730,6 +748,18 @@ function startPlatformTaskPolling(): void {
 }
 
 async function startServiceWorkerAfterRecovery(): Promise<void> {
+  if (isBiliSailDesktopExtension()) {
+    startBiliTaskPolling();
+    startBiliSessionWatcher(async () => {
+      cancelBiliTaskForSessionChange();
+      await getBiliRequestContext();
+      await clearSession();
+      if (runtimeSocket) runtimeSocket.close();
+      else void connectRuntimeStream();
+    });
+    await connectRuntimeStream();
+    return;
+  }
   // MV3 workers can stop between tab creation and cleanup. Source-owned recovery
   // rows close the polling gate before a new task tab can be claimed; recovery
   // never scans or closes arbitrary Reddit/X/Linux.do tabs.
@@ -812,6 +842,27 @@ async function postBangumiIdentity(payload: { uid: number; username: string }): 
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "BILISAIL_DESKTOP_SESSION" && isBiliSailDesktopExtension()) {
+    // Only the extension page may receive the bearer. Content scripts have
+    // the same extension ID but use their tab URL as sender.url.
+    if (sender.id !== chrome.runtime.id ||
+        !sender.url ||
+        sender.url.split(/[?#]/, 1)[0] !== chrome.runtime.getURL("popup/popup.html")) {
+      return;
+    }
+    void connectRuntimeStream().then(async () => {
+      const { state, session } = await ensureManagedDesktopConnection({ force: message.force === true });
+      sendResponse({ state: session && runtimeSocket?.readyState !== WebSocket.OPEN ? "connecting" : state, token: session?.token ?? null });
+    });
+    return true;
+  }
+  if (isBiliSailDesktopExtension() &&
+      message?.type !== "NATIVE_SAVE_TASK_TAB_QUERY" &&
+      message?.action !== "BILI_TASK_RESULT" &&
+      (message?.action !== "BEHAVIOR_EVENT" || message?.data?.source_platform !== "bilibili")) {
+    if (message?.action === "BEHAVIOR_EVENT") sendResponse({ ok: true, dropped: true });
+    return;
+  }
   if (message?.type === "NATIVE_SAVE_TASK_TAB_QUERY") {
     void (async () => {
       const nativeSaveTaskTab = await isNativeSaveTaskTabId(sender.tab?.id);
@@ -1032,6 +1083,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 if (typeof chrome !== "undefined" && chrome.alarms?.onAlarm) {
   chrome.alarms.onAlarm.addListener((alarm) => {
+    if (isBiliSailDesktopExtension()) {
+      handleBiliTaskAlarm(alarm.name);
+      if (alarm.name === FLUSH_ALARM_NAME) {
+        void connectRuntimeStream();
+        void flushBiliEvents();
+      }
+      return;
+    }
     handleXhsTaskAlarm(alarm.name);
     handleDyTaskAlarm(alarm.name);
     handleTiktokTaskAlarm(alarm.name);

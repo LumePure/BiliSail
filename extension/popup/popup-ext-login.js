@@ -2,6 +2,11 @@ import {
   pairDeviceKey,
   popupAuthenticatedFetch,
 } from "./popup-device-auth.js";
+import {
+  biliSailConnectionLabel,
+  isBiliSailDesktopExtension,
+  readBiliSailDesktopConnection,
+} from "./bilisail-desktop.js";
 
 const AUTH_ERRORS = {
   auth_disabled: "请先在后端电脑上启用访问密码，再配置扩展设备密钥",
@@ -24,6 +29,23 @@ export function initExtLogin(els = {}, opts = {}) {
     if (els.deviceKey) els.deviceKey.hidden = !visible;
     if (els.btn) els.btn.hidden = !visible;
   };
+
+  if (isBiliSailDesktopExtension()) {
+    showFields(false);
+    let refresh = 0;
+    const checkAuthStatus = async () => {
+      const request = ++refresh;
+      const { state } = await readBiliSailDesktopConnection();
+      if (request !== refresh) return;
+      const label = biliSailConnectionLabel(state);
+      setStatus(label, state === "connected" ? true : null);
+      opts.onDesktopStatus?.(state, label);
+    };
+    void checkAuthStatus();
+    const timer = setInterval(() => void checkAuthStatus(), 3_000);
+    globalThis.addEventListener("pagehide", () => clearInterval(timer), { once: true });
+    return { checkAuthStatus };
+  }
 
   async function checkAuthStatus() {
     try {

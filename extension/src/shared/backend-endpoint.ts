@@ -19,6 +19,11 @@
  * WebSocket against the new origin).
  */
 
+import {
+  BILISAIL_DESKTOP_ENDPOINT,
+  isBiliSailDesktopExtension,
+} from "../../popup/bilisail-desktop.js";
+
 export const DEFAULT_BACKEND_HOST = "127.0.0.1";
 export const DEFAULT_BACKEND_PORT = 8420;
 export const DEFAULT_BACKEND_SCHEME = "http";
@@ -162,6 +167,7 @@ function installStorageChangeListener(): void {
 }
 
 async function ensureLoaded(): Promise<BackendEndpoint> {
+  if (isBiliSailDesktopExtension()) return { ...BILISAIL_DESKTOP_ENDPOINT };
   if (initialized) return cached;
   if (initPromise) return initPromise;
   initPromise = (async () => {
@@ -236,6 +242,7 @@ export async function updateBackendEndpoint(
   host: unknown,
   port: unknown,
 ): Promise<BackendEndpoint> {
+  if (isBiliSailDesktopExtension()) return { ...BILISAIL_DESKTOP_ENDPOINT };
   const normalizedScheme = normalizeScheme(scheme);
   if (!normalizedScheme) throw new Error("invalid_backend_scheme");
   if (!isValidBackendPort(port)) {
@@ -277,6 +284,7 @@ export async function updateBackendEndpoint(
 }
 
 export async function updateBackendPort(value: unknown): Promise<BackendEndpoint> {
+  if (isBiliSailDesktopExtension()) return { ...BILISAIL_DESKTOP_ENDPOINT };
   if (!isValidBackendPort(value)) {
     throw new Error("Backend port must be an integer between 1 and 65535");
   }
@@ -314,6 +322,7 @@ export async function updateBackendPort(value: unknown): Promise<BackendEndpoint
 export function onBackendEndpointChange(
   callback: (endpoint: BackendEndpoint) => void,
 ): () => void {
+  if (isBiliSailDesktopExtension()) return () => {};
   subscribers.add(callback);
   // Lazy-install once any context cares about changes.
   installStorageChangeListener();

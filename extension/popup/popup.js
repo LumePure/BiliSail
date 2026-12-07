@@ -76,6 +76,7 @@ import {
 } from "./popup-backend-config.js";
 import { initAuthControl } from "./popup-auth-control.js";
 import { initExtLogin } from "./popup-ext-login.js";
+import { isBiliSailDesktopExtension } from "./bilisail-desktop.js";
 import { clearPopupSession, readPopupSessionToken } from "./popup-device-auth.js";
 import { initAutostartControl } from "./popup-autostart-control.js";
 import { createQrSvgMarkup } from "./popup-qr.js";
@@ -13360,6 +13361,12 @@ async function initPopupLocale() {
 }
 
 async function initializePopup() {
+  if (isBiliSailDesktopExtension()) {
+    document.getElementById("openBiliClawShell").hidden = true;
+    document.getElementById("biliSailDesktopConnection").hidden = false;
+    initExtLogin({ status: document.getElementById("biliSailDesktopStatus") });
+    return;
+  }
   await initPopupLocale();
   const params = new URLSearchParams(window.location.search);
   const requestedTab = params.get("tab");

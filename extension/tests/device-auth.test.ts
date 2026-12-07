@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { __resetBackendEndpointForTests } from "../src/shared/backend-endpoint.ts";
+import { __resetBackendEndpointForTests, apiUrl } from "../src/shared/backend-endpoint.ts";
+import { getBackendBaseUrl, updateBackendEndpoint } from "../popup/popup-backend-config.js";
 import {
   __resetAuthForTests,
   authenticatedFetch,
@@ -60,6 +63,106 @@ function installStorage(initial: Record<string, unknown> = {}) {
     },
   };
 }
+
+test("the bundled Chromium identity ignores previously saved manual endpoints", async () => {
+  const { key } = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
+  const id = createHash("sha256").update(Buffer.from(key ?? "", "base64")).digest("hex")
+    .slice(0, 32).replace(/[0-9a-f]/g, (digit) => String.fromCharCode(97 + parseInt(digit, 16)));
+  assert.equal(id, "hnmohbjlmecmednhblnfcjdhiadapdbf");
+  const stored = { scheme: "https", host: "old.example", port: 8420 };
+  const storage = installStorage({ popup_backend_endpoint: stored });
+  try {
+    Object.assign(globalThis.chrome, { runtime: { id } });
+    assert.equal(await apiUrl("/ping"), "http://127.0.0.1:18420/api/ping");
+    assert.equal(await getBackendBaseUrl(), "http://127.0.0.1:18420/api");
+    await updateBackendEndpoint("http", "127.0.0.1", 8458);
+    assert.equal(await getBackendBaseUrl(), "http://127.0.0.1:18420/api");
+    assert.deepEqual(storage.values.popup_backend_endpoint, stored);
+  } finally {
+    storage.restore();
+  }
+});
+
+test("automatic pairing shares one browser key and waits for desktop approval", async () => {
+  const storage = installStorage({ obc_extension_device_key: "legacy-key" });
+  const bodies: Array<Record<string, string>> = [];
+  const keys: string[] = [];
+  let approved = false;
+  try {
+    Object.assign(globalThis.chrome, { runtime: { id: "hnmohbjlmecmednhblnfcjdhiadapdbf" } });
+    const fetchImpl: typeof fetch = async (url, init) => {
+      if (String(url).endsWith("/nav")) {
+        assert.equal(init?.credentials, "include");
+        return Response.json({ code: 0, data: { isLogin: true, mid: "42" } });
+      }
+      assert.equal(new URL(String(url)).origin, "http://127.0.0.1:18420");
+      assert.equal(init?.redirect, "error");
+      const body = JSON.parse(String(init?.body));
+      if (String(url).endsWith("/local-extension/pairing")) {
+        bodies.push(body);
+        return Response.json({ apiVersion: "v1", data: { approved } }, { status: approved ? 200 : 202 });
+      }
+      assert.equal(new URL(String(url)).pathname, "/api/auth/extension-token");
+      keys.push(body.key);
+      return Response.json({ ok: true, token: "paired-token", expires_at: Date.now() / 1000 + 3600 });
+    };
+    assert.deepEqual(await Promise.all([ensureSession({ fetchImpl }), ensureSession({ fetchImpl })]), [null, null]);
+    assert.equal(keys.length, 0);
+    assert.equal(bodies.length, 1);
+    assert.equal(bodies[0].mid, "42");
+    assert.match(bodies[0].deviceRecord, /^[a-f0-9]{12}:[a-f0-9]{64}$/);
+    approved = true;
+    assert.equal(await ensureSession({ fetchImpl, force: true }), "paired-token");
+    __resetAuthForTests();
+    assert.equal(await ensureSession({ fetchImpl }), "paired-token");
+    assert.equal(keys.length, 2);
+    assert.equal(keys[0], keys[1]);
+    assert.notEqual(keys[0], storage.values.obc_extension_device_key);
+    const [, keyId, secret] = /^obc_ext_([a-f0-9]{12})\.([a-f0-9]{64})$/.exec(keys[0]) ?? [];
+    assert.ok(secret);
+    const digest = createHash("sha256").update(secret).digest("hex");
+    assert.ok(bodies.every((body) => body.deviceRecord === `${keyId}:${digest}` && !JSON.stringify(body).includes(secret)));
+  } finally {
+    storage.restore();
+  }
+});
+
+test("automatic pairing never sends a key for a signed-out browser or an unapproved account", async () => {
+  const storage = installStorage();
+  let navCode = -101;
+  let mid = "42";
+  let approved = true;
+  const destinations: string[] = [];
+  const fetchImpl: typeof fetch = async (input) => {
+    const path = new URL(String(input)).pathname;
+    destinations.push(path);
+    if (path.endsWith("/nav")) {
+      return Response.json({ code: navCode, data: { isLogin: navCode === 0, mid } });
+    }
+    if (path === "/api/local-extension/pairing") {
+      return Response.json({ apiVersion: "v1", data: { approved } });
+    }
+    if (path === "/api/auth/extension-token") {
+      return Response.json({ ok: true, token: "desktop-session", expires_at: Date.now() / 1000 + 3600 });
+    }
+    throw new Error(`Unexpected test request: ${path}`);
+  };
+  try {
+    Object.assign(globalThis.chrome, { runtime: { id: "hnmohbjlmecmednhblnfcjdhiadapdbf" } });
+    assert.equal(await ensureSession({ fetchImpl }), null);
+    assert.deepEqual(destinations, ["/x/web-interface/nav"]);
+    navCode = 0;
+    assert.equal(await ensureSession({ fetchImpl, force: true }), "desktop-session");
+    mid = "43";
+    approved = false;
+    assert.equal(await ensureSession({ fetchImpl, biliMid: "43" }), null);
+    assert.equal(await getSessionToken(), null);
+    await assert.rejects(() => authenticatedFetch("https://example.test/api", {}, fetchImpl));
+    assert.equal(destinations.filter((path) => path === "/api/auth/extension-token").length, 1);
+  } finally {
+    storage.restore();
+  }
+});
 
 test("token store adopts sessions written by another extension context", async () => {
   const storage = installStorage();
