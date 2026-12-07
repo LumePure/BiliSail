@@ -45,10 +45,14 @@ var extensionOrigin = regexp.MustCompile("^(chrome-extension://[a-p]{32}|moz-ext
 var deviceRecord = regexp.MustCompile("^[0-9a-f]{12}:[0-9a-f]{64}$")
 var extensionAccount = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
+func ValidExtensionDeviceRecord(record string) bool {
+	return deviceRecord.MatchString(record)
+}
+
 // NewExtension binds a device to an existing mapping owned by the configured
 // service principal. Its sessions can only authorize legacy extension routes.
 func NewExtension(config ExtensionConfig, apiToken string, now func() time.Time) (*Extension, error) {
-	if !extensionOrigin.MatchString(config.Origin) || !deviceRecord.MatchString(config.Record) ||
+	if !extensionOrigin.MatchString(config.Origin) || !ValidExtensionDeviceRecord(config.Record) ||
 		config.PrincipalID == "" || !sourcePattern.MatchString(config.SourceID) ||
 		!extensionAccount.MatchString(config.AccountID) || len(apiToken) < 32 {
 		return nil, errors.New("extension pairing requires a valid device record, origin and account scope")
@@ -99,6 +103,10 @@ func (e *Extension) acceptsCookieImport() bool {
 	return e.cookieImportExpires.Load() > e.now().UnixMilli()
 }
 
+func (e *Extension) CanExchange() bool {
+	return e != nil && (e.active.Load() || e.acceptsCookieImport())
+}
+
 func (e *Extension) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/ping", func(w http.ResponseWriter, r *http.Request) {
 		extensionJSON(w, 200, map[string]any{"status": "ok", "service": "openbiliclaw-api"})
@@ -136,7 +144,7 @@ func (e *Extension) WithCORS(next http.Handler) http.Handler {
 }
 
 func (e *Extension) exchange(w http.ResponseWriter, r *http.Request) {
-	if e == nil || (!e.active.Load() && !e.acceptsCookieImport()) {
+	if !e.CanExchange() {
 		extensionJSON(w, 403, map[string]string{"error": "extension_access_disabled"})
 		return
 	}

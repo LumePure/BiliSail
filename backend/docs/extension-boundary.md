@@ -12,6 +12,15 @@
 | 搜索结果 | `POST /api/sources/bili/task-result`，字段为 `task_id,status,videos,error?,debug?`。扩展发送 `ok/empty/failed`，上游服务也处理 `partial`。回执 `{ok,enqueued}` | `extension/src/content/bili/task-executor.ts`、`src/openbiliclaw/api/app.py` |
 | 行为与登录 | `POST /api/events` 接收 `{events}`，保留事件 ID 和重试语义；Cookie 经 WebSocket 一次性授权后交给 `/api/bilibili/cookie` | `extension/src/background/service-worker.ts`、`extension/src/background/cookie-sync.ts` |
 
+## 桌面版自动连接
+
+桌面托管模式通过 `BILISAIL_MANAGED_EXTENSION=1` 启用，只监听 `http://127.0.0.1:18420`。首次由桌面确认浏览器请求。确认存入系统安全存储后，桌面重启会恢复绑定，浏览器自动重新建立短期会话。独立运行的服务仍可用下文的环境变量配置手动绑定。
+
+- 扩展从内置 Origin `chrome-extension://hnmohbjlmecmednhblnfcjdhiadapdbf` 提交 `POST /api/local-extension/pairing`，请求包含 `mid` 和 `deviceRecord`（`key_id:sha256(secret)`）。服务保留两分钟内首个待确认请求，同一请求可续期。收到 `data.approved: true` 后，扩展使用自身持有的设备密钥交换令牌。服务仅在匹配的绑定已激活，或显式开启 Cookie 导入窗口时返回批准。
+- 桌面通过具备推荐和画像权限的服务 Bearer 调用 `GET /api/v1/local-extension/pairing` 查看待确认请求。先登记对应来源账号，再用 `PUT` 提交 `mid` 和 `deviceRecord` 恢复或批准绑定。已登录账号须先通过 B 站核验，桌面再在私有管道发送 `BILISAIL_ACTIVATE_EXTENSION <mid> <deviceRecord>`。同一绑定重复提交保留现有会话。
+- `DELETE /api/v1/local-extension/pairing` 撤销绑定和待确认请求。更换绑定时，旧连接和 Cookie 窗口停止。数据库按账号记录批准设备的指纹。更换设备后，旧浏览器代次清除，旧扩展任务按租约到期处理。相同设备重连继续使用既有代次。
+- 浏览器可用 `GET /api/ping` 在配对前检查本机服务。兼容原有探测，它仍返回服务标识 `openbiliclaw-api`。只有上述 Origin 收到 CORS 许可。Cookie 导入继续由桌面登录窗口单独授权。
+
 ## 注册 B 站来源和浏览器路由
 
 服务的配对、存活和认证状态沿用上表 HTTP 形状。默认关闭配对。启用时从受控环境向服务传入 `BILISAIL_EXTENSION_DEVICE_RECORD`（上游格式 `key_id:sha256(secret)`）、`BILISAIL_EXTENSION_ORIGIN`（浏览器实际扩展 Origin）、`BILISAIL_EXTENSION_SOURCE` 和 `BILISAIL_EXTENSION_ACCOUNT`。旧扩展持有 `obc_ext_<key_id>.<secret>`，原有交换请求可以原样使用。扩展会话有效 1 小时，绑定主体、来源、账号、扩展 Origin 与配置记录。重启使用同样配置时可继续使用，换绑或轮换后旧会话失效。服务 API Bearer 和扩展 Bearer 各自授权独立入口。当前配对 Origin 校验支持 Chrome `chrome-extension://` 和 Firefox `moz-extension://`。Safari 构建可以成功，不代表 Safari Origin 可以完成配对或已验收。
