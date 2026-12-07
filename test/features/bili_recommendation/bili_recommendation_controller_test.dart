@@ -4,14 +4,115 @@ import 'package:bilisail/bilisail_source/data_adapter.dart';
 import 'package:bilisail/domain/app_failure.dart';
 import 'package:bilisail/domain/page_result.dart';
 import 'package:bilisail/domain/request_cancellation.dart';
+import 'package:bilisail/domain/user.dart';
 import 'package:bilisail/domain/video.dart';
 import 'package:bilisail/features/bili_recommendation/application/bili_recommendation_controller.dart';
 import 'package:bilisail/features/bili_recommendation/domain/bili_recommendation.dart';
 import 'package:bilisail/features/feed/domain/feed_repository.dart';
+import 'package:bilisail/features/feed/domain/home_repository.dart';
+import 'package:bilisail/features/library/domain/library_repository.dart';
+import 'package:bilisail/features/profile/domain/profile_repository.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test(
+    'sync walks all source pages and saves a video in two folders only once',
+    () async {
+      final history = _PagedHistory();
+      final favorites = _PagedFavorites();
+      final following = _PagedFollowing();
+      final (container, repository) = _sourceSyncFixture(
+        history,
+        favorites,
+        following,
+      );
+      final controller = container.read(
+        biliRecommendationControllerProvider.notifier,
+      );
+
+      await controller.syncSourceInputs();
+
+      expect(history.cursors, [null, 'next']);
+      expect(favorites.pages, [
+        ('默认收藏夹', null, 1, null),
+        ('默认收藏夹', null, 2, '42'),
+        ('我创建的收藏夹', null, 1, null),
+        ('我创建的收藏夹', '43', 1, null),
+        ('我创建的收藏夹', '43', 2, null),
+      ]);
+      expect(following.pages, [1, 2]);
+      expect(repository.historyEvents, [
+        'history-BV1xx411c7mD-1730000000123',
+        'history-BV1qq411c7mD-1730000000123',
+      ]);
+      expect(
+        repository.ingested.where((id) => id == 'BV1aa411c7mD'),
+        hasLength(1),
+      );
+      final state = container.read(biliRecommendationControllerProvider);
+      expect(state.sourceSyncProgress, contains('历史 2 条、收藏 3 条、关注 2 人'));
+      expect(state.errorMessage, isNull);
+      expect(state.syncingSources, isFalse);
+    },
+  );
+
+  test('a repeating history cursor reports an incomplete sync', () async {
+    final history = _PagedHistory(repeat: true);
+    final favorites = _PagedFavorites();
+    final (container, repository) = _sourceSyncFixture(
+      history,
+      favorites,
+      _PagedFollowing(),
+    );
+
+    await container
+        .read(biliRecommendationControllerProvider.notifier)
+        .syncSourceInputs();
+
+    expect(history.cursors, [null, 'next']);
+    expect(favorites.pages, isEmpty);
+    expect(
+      repository.historyEvents.first,
+      'history-BV1xx411c7mD-1730000000123',
+    );
+    final state = container.read(biliRecommendationControllerProvider);
+    expect(state.sourceSyncProgress, contains('同步中断'));
+    expect(state.errorMessage, contains('历史分页'));
+    expect(state.syncingSources, isFalse);
+  });
+
+  test(
+    'cancel keeps the completed page and ignores a late next page',
+    () async {
+      final next = Completer<WatchHistoryPage>();
+      final history = _PagedHistory(pending: next);
+      final favorites = _PagedFavorites();
+      final (container, repository) = _sourceSyncFixture(
+        history,
+        favorites,
+        _PagedFollowing(),
+      );
+      final controller = container.read(
+        biliRecommendationControllerProvider.notifier,
+      );
+
+      final sync = controller.syncSourceInputs();
+      await Future<void>.delayed(Duration.zero);
+      expect(history.cursors, [null, 'next']);
+      controller.cancelSourceSync();
+      next.complete(WatchHistoryPage([_watch('BV1qq411c7mD')], hasMore: false));
+      await sync;
+
+      expect(repository.ingested, ['BV1xx411c7mD']);
+      expect(favorites.pages, isEmpty);
+      final state = container.read(biliRecommendationControllerProvider);
+      expect(state.sourceSyncProgress, contains('已取消'));
+      expect(state.sourceSyncProgress, contains('历史 1 条'));
+      expect(state.syncingSources, isFalse);
+    },
+  );
+
   test(
     'a failed popular feed still lets profile-driven ranking seed the next run',
     () async {
@@ -167,6 +268,174 @@ void main() {
   });
 }
 
+(ProviderContainer, _RecommendationRepository) _sourceSyncFixture(
+  _PagedHistory history,
+  _PagedFavorites favorites,
+  _PagedFollowing following,
+) {
+  final session = _SessionPort();
+  final repository = _RecommendationRepository(
+    Completer<BiliRecommendationPage>(),
+  );
+  final container = ProviderContainer(
+    overrides: [
+      verifiedBiliMidProvider.overrideWithValue('42'),
+      biliRecommendationRepositoryProvider.overrideWithValue(repository),
+      biliRecommendationSessionProvider.overrideWithValue(session),
+      biliSailDataAdapterFactoryProvider.overrideWithValue(
+        (account) => BiliSailDataAdapter(
+          account: account,
+          library: history,
+          favoritesRepository: favorites,
+          followingRepository: following,
+          currentSessionScope: () => session.accountScope,
+        ),
+      ),
+    ],
+  );
+  addTearDown(container.dispose);
+  addTearDown(session.close);
+  return (container, repository);
+}
+
+WatchHistoryEntry _watch(String bvid) => WatchHistoryEntry(
+  video: VideoSummary(
+    id: VideoId(bvid),
+    title: bvid,
+    coverUrl: '',
+    author: 'UP',
+    duration: const Duration(minutes: 1),
+  ),
+  part: const VideoPart(
+    cid: '1',
+    page: 1,
+    title: '',
+    duration: Duration(minutes: 1),
+  ),
+  position: const Duration(seconds: 50),
+  watchedAt: DateTime.fromMillisecondsSinceEpoch(1730000000123),
+);
+
+final class _PagedHistory implements LibraryRepository {
+  _PagedHistory({this.repeat = false, this.pending});
+
+  final bool repeat;
+  final Completer<WatchHistoryPage>? pending;
+  final cursors = <String?>[];
+  @override
+  String get accountScope => 'user:42';
+
+  @override
+  Future<WatchHistoryPage> loadHistory({
+    HistoryCategory category = HistoryCategory.all,
+    String keyword = '',
+    String? cursor,
+    required RequestCancellation cancellation,
+  }) async {
+    cursors.add(cursor);
+    if (cursor == null) {
+      return WatchHistoryPage(
+        [_watch('BV1xx411c7mD')],
+        hasMore: true,
+        nextCursor: 'next',
+      );
+    }
+    if (pending != null) return pending!.future;
+    return WatchHistoryPage(
+      [_watch('BV1qq411c7mD')],
+      hasMore: repeat,
+      nextCursor: repeat ? 'next' : null,
+    );
+  }
+}
+
+HomeEntry _favorite(String bvid) =>
+    HomeEntry(id: bvid, title: bvid, kind: HomeEntryKind.video, bvid: bvid);
+
+final class _PagedFavorites implements HomeRepository {
+  final pages = <(String, String?, int, String?)>[];
+
+  @override
+  String get accountScope => 'user:42';
+
+  @override
+  Future<HomePage> load(
+    HomeQuery query, {
+    required int page,
+    String? cursor,
+    required RequestCancellation cancellation,
+  }) async {
+    pages.add((query.section, query.folderId, page, cursor));
+    if (query.section == '默认收藏夹') {
+      return HomePage(
+        [_favorite(page == 1 ? 'BV1aa411c7mD' : 'BV1bb411c7mD')],
+        hasMore: page == 1,
+        nextCursor: '42',
+      );
+    }
+    if (query.folderId == null) {
+      return const HomePage(
+        [HomeEntry(id: '43', title: '其他收藏夹', kind: HomeEntryKind.folder)],
+        hasMore: false,
+        nextCursor: '42',
+      );
+    }
+    return HomePage([
+      _favorite(page == 1 ? 'BV1aa411c7mD' : 'BV1cc411c7mD'),
+    ], hasMore: page == 1);
+  }
+}
+
+final class _PagedFollowing implements ProfileFollowingManagementRepository {
+  final pages = <int>[];
+
+  @override
+  Future<ProfilePage> loadManagedFollowing(
+    UserId owner, {
+    required int page,
+    String keyword = '',
+    String order = '',
+    bool blacklist = false,
+    required RequestCancellation cancellation,
+  }) async {
+    pages.add(page);
+    return ProfilePage(
+      items: [
+        ProfileEntry(
+          id: '${100 + page}',
+          kind: ProfileEntryKind.user,
+          title: 'UP $page',
+        ),
+      ],
+      hasMore: page == 1,
+    );
+  }
+
+  @override
+  Future<ProfileFollowGroup?> editFollowGroup(
+    UserId owner,
+    FollowGroupEdit edit, {
+    String? groupId,
+    String name = '',
+    required RequestCancellation cancellation,
+  }) => throw UnsupportedError('test fixture is read-only');
+
+  @override
+  Future<void> sortFollowGroups(
+    UserId owner,
+    List<String> ids, {
+    required RequestCancellation cancellation,
+  }) => throw UnsupportedError('test fixture is read-only');
+
+  @override
+  Future<void> setFollowingBlocked(
+    UserId owner,
+    UserId target,
+    bool blocked, {
+    required RequestCancellation cancellation,
+  }) => throw UnsupportedError('test fixture is read-only');
+}
+
 final class _SessionPort implements BiliRecommendationSessionPort {
   final StreamController<void> _changes = StreamController<void>.broadcast();
 
@@ -257,6 +526,8 @@ final class _RecommendationRepository implements BiliRecommendationRepository {
   List<BiliSailSourceCandidate> submitted = const [];
   final feedback = <String>[];
   final opens = <int>[];
+  final ingested = <String>[];
+  final historyEvents = <String>[];
 
   @override
   Future<BiliRecommendationPage> createRun({
@@ -282,14 +553,14 @@ final class _RecommendationRepository implements BiliRecommendationRepository {
     required BiliSailAccount account,
     required List<BiliSailSourceCandidate> candidates,
     required RequestCancellation cancellation,
-  }) async {}
+  }) async => ingested.addAll(candidates.map((item) => item.platformItemId));
 
   @override
   Future<void> recordSourceEvents({
     required BiliSailAccount account,
     required List<BiliSailBehaviorEvent> events,
     required RequestCancellation cancellation,
-  }) async {}
+  }) async => historyEvents.addAll(events.map((item) => item.platformEventId));
 
   @override
   Future<BiliDiscoveryHints> loadDiscoveryHints({

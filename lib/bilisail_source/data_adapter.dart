@@ -273,6 +273,26 @@ final class BiliSailDataAdapter {
     );
   }
 
+  Stream<BiliSailSourcePage> historyPages({
+    required RequestCancellation cancellation,
+  }) async* {
+    final cursors = <String>{};
+    String? cursor;
+    while (true) {
+      final result = await history(cursor: cursor, cancellation: cancellation);
+      cursor = result.nextCursor;
+      if (result.hasMore &&
+          (cursor == null || cursor.isEmpty || !cursors.add(cursor))) {
+        throw const BiliSailSourceFailure(
+          'history_cursor_stalled',
+          'B 站历史分页未前进，无法继续读取。',
+        );
+      }
+      yield result;
+      if (!result.hasMore) return;
+    }
+  }
+
   Future<BiliSailSourcePage> favorites({
     String? folderId,
     String section = '默认收藏夹',
@@ -280,27 +300,132 @@ final class BiliSailDataAdapter {
     String? cursor,
     required RequestCancellation cancellation,
   }) async {
+    final result = await _loadFavorites(
+      section,
+      folderId: folderId,
+      page: page,
+      cursor: cursor,
+      cancellation: cancellation,
+    );
+    return _favoritePage(result);
+  }
+
+  Stream<BiliSailSourcePage> favoritePages({
+    required RequestCancellation cancellation,
+  }) async* {
+    const createdFolders = '我创建的收藏夹';
+    yield* _homeFavoritePages(
+      '默认收藏夹',
+      cancellation: cancellation,
+    ).map(_favoritePage);
+
+    final synced = <String>{};
+    await for (final list in _homeFavoritePages(
+      createdFolders,
+      cancellation: cancellation,
+    )) {
+      for (final folder in list.items) {
+        if (folder.kind != HomeEntryKind.folder || !synced.add(folder.id)) {
+          continue;
+        }
+        yield* _homeFavoritePages(
+          createdFolders,
+          folderId: folder.id,
+          cancellation: cancellation,
+        ).map(_favoritePage);
+      }
+    }
+  }
+
+  BiliSailSourcePage _favoritePage(HomePage result) => BiliSailSourcePage(
+    accountId: account.accountId,
+    items: [for (final item in result.items) ?_favoriteCandidate(item)],
+    hasMore: result.hasMore,
+    nextCursor: result.nextCursor,
+  );
+
+  Stream<HomePage> _homeFavoritePages(
+    String section, {
+    String? folderId,
+    required RequestCancellation cancellation,
+  }) async* {
+    final seen = <String>{};
+    String? cursor;
+    for (var page = 1; ; page++) {
+      final result = await _loadFavorites(
+        section,
+        folderId: folderId,
+        page: page,
+        cursor: cursor,
+        cancellation: cancellation,
+      );
+      _checkPageProgress(
+        seen,
+        result.items.map((item) => '${item.kind.name}:${item.id}'),
+        hasMore: result.hasMore,
+        source: '收藏',
+      );
+      yield result;
+      if (!result.hasMore) return;
+      cursor = result.nextCursor;
+    }
+  }
+
+  Future<HomePage> _loadFavorites(
+    String section, {
+    String? folderId,
+    required int page,
+    String? cursor,
+    required RequestCancellation cancellation,
+  }) async {
     final repository = _require(favoritesRepository, 'favorites.read');
     _checkRepositoryScope(repository.accountScope, cancellation);
-    final query = (
-      channel: HomeChannel.favorites,
-      section: section,
-      scope: account.scope,
-      folderId: folderId,
-    );
     final result = await repository.load(
-      query,
+      (
+        channel: HomeChannel.favorites,
+        section: section,
+        scope: account.scope,
+        folderId: folderId,
+      ),
       page: page,
       cursor: cursor,
       cancellation: cancellation,
     );
     _checkRepositoryScope(repository.accountScope, cancellation);
-    return BiliSailSourcePage(
-      accountId: account.accountId,
-      items: [for (final item in result.items) ?_favoriteCandidate(item)],
-      hasMore: result.hasMore,
-      nextCursor: result.nextCursor,
-    );
+    return result;
+  }
+
+  Stream<BiliSailSourcePage> followingPages({
+    required RequestCancellation cancellation,
+  }) async* {
+    final seen = <String>{};
+    for (var page = 1; ; page++) {
+      final result = await following(page: page, cancellation: cancellation);
+      _checkPageProgress(
+        seen,
+        result.items.map((item) => item.platformItemId),
+        hasMore: result.hasMore,
+        source: '关注',
+      );
+      yield result;
+      if (!result.hasMore) return;
+    }
+  }
+
+  void _checkPageProgress(
+    Set<String> seen,
+    Iterable<String> ids, {
+    required bool hasMore,
+    required String source,
+  }) {
+    final previousCount = seen.length;
+    seen.addAll(ids);
+    if (hasMore && seen.length == previousCount) {
+      throw BiliSailSourceFailure(
+        'source_page_stalled',
+        'B 站$source分页未返回新条目，无法继续读取。',
+      );
+    }
   }
 
   Future<BiliSailSourcePage> following({

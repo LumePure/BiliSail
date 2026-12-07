@@ -89,6 +89,38 @@ final class _Transport implements ApiTransport, ApiFormTransport {
 }
 
 void main() {
+  test(
+    'bulk history can preserve progress without fetching video details',
+    () async {
+      final transport = _Transport(
+        (_) => {
+          'code': 0,
+          'data': historyData([history('BV1xx411c7mD')]),
+        },
+      );
+      final requests = ApiRequests();
+      final api = BiliApiClient(
+        transport: transport,
+        sessionProvider: requests,
+      );
+      addTearDown(api.close);
+      final repository = ApiLibraryRepository(
+        WatchHistoryClient(api),
+        requests,
+        accountScope: () => 'user:1',
+        enrichHistory: false,
+      );
+
+      final result = await repository.loadHistory(
+        cancellation: RequestCancellation(),
+      );
+
+      expect(transport.requests.single.path, '/x/web-interface/history/cursor');
+      expect(result.items.single.position, const Duration(seconds: 20));
+      expect(result.items.single.video?.duration, const Duration(seconds: 100));
+    },
+  );
+
   for (final (category, type) in [
     (HistoryCategory.all, 'all'),
     (HistoryCategory.video, 'archive'),

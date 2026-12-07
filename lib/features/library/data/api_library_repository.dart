@@ -15,11 +15,13 @@ final class ApiLibraryRepository
     this.client,
     this.requests, {
     required String Function() accountScope,
+    this.enrichHistory = true,
     // Keep the public callback name descriptive.
     // ignore: prefer_initializing_formals
   }) : _accountScope = accountScope;
   final WatchHistoryClient client;
   final ApiRequests requests;
+  final bool enrichHistory;
   final String Function() _accountScope;
   @override
   String get accountScope => _accountScope();
@@ -60,12 +62,17 @@ final class ApiLibraryRepository
       // At most three reads in flight and one read per BVID in this page.
       // Detail failures affect optional metadata only, never the history list.
       final details = <String, ApiVideoDetail>{};
-      final ids = page.items
-          .where((item) => item.business == 'archive' || item.business == 'pgc')
-          .map((item) => item.bvid)
-          .where((id) => VideoId(id).isValid)
-          .toSet()
-          .toList();
+      final ids = enrichHistory
+          ? page.items
+                .where(
+                  (item) =>
+                      item.business == 'archive' || item.business == 'pgc',
+                )
+                .map((item) => item.bvid)
+                .where((id) => VideoId(id).isValid)
+                .toSet()
+                .toList()
+          : const <String>[];
       var next = 0;
       var stopDetails = false;
       Future<void> worker() async {
