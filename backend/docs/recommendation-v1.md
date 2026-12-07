@@ -15,7 +15,7 @@ for pattern, handler := range recommendationapi.Routes(svc, authenticator) {
 }
 ```
 
-`recommendation.New` 也可直接供后端调用。独立 handler 与业务层都会保留各自的边界：Bearer 提供主体和来源权限；业务层再校验完整账号三元组。组合根要确保 Bearer 由拥有推荐和画像权限的客户端持有；来源协议的 `AllowedSources` 只表达来源范围，不区分终端用户和写入适配器。候选和行为读写仍由现有来源 API 提供。
+`bilisaild` 主入口以同一个 SQLite store 构造 `recommendation.New(store, store, recommendation.Options{})`，并把 `Routes` 注册到主 mux。Bearer 提供主体和来源权限；业务层再校验完整账号三元组。组合根要确保 Bearer 由拥有推荐和画像权限的客户端持有；来源协议的 `AllowedSources` 只表达来源范围，不区分终端用户和写入适配器。候选和行为读写仍由现有来源 API 提供。
 
 ## 一次换批、续页和反馈
 
@@ -75,4 +75,4 @@ for pattern, handler := range recommendationapi.Routes(svc, authenticator) {
 
 依据 OpenBiliClaw `61a2806`（MIT）中 `recommendation/engine.py`、`recommendation/director/controller.py`、`soul/profile.py`、`soul/overrides.py`、`soul/topic_lifecycle.py` 和两类 speculator 的行为独立实现。Go 版采用上游探针数据模型的 14／3 天默认值；该提交的上游部署配置默认两类都是 3 天。Go 独有的显式 `restore` 保留同一探针的累计推迟次数。
 
-Go 版在单轮候选窗口编排，不复用上游跨屏规划缓存和修复轨迹；模型传输、视觉／关键帧计算和向量索引由注入的提供方负责。现有服务入口未注册这些扩展路由；候选版本通过独立 handler 与同库临时数据的离线验证。
+Go 版在单轮候选窗口编排，不复用上游跨屏规划缓存和修复轨迹；模型传输、视觉／关键帧计算和向量索引由注入的提供方负责。基础排序和画像不需要模型提供方；配置启用但未注入的可选提供方会按契约返回 `503 provider_unavailable`。

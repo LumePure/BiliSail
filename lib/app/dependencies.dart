@@ -1,5 +1,6 @@
 import '../features/downloads/data/android_public_download_storage.dart';
 import '../features/downloads/data/ios_download_photos_exporter.dart';
+import '../bilisail_source/data_adapter.dart';
 import 'video_card_watch_later.dart';
 
 import 'dart:async';
@@ -7,6 +8,8 @@ import 'dart:async';
 import '../core/platform/app_request_device.dart';
 import '../core/platform/live_network.dart';
 import '../core/platform/playback_audio_focus.dart';
+import '../core/platform/go_backend_process.dart';
+import '../core/platform/extension_pairing_config.dart';
 
 import 'dart:io';
 
@@ -53,6 +56,7 @@ import '../core/storage/credential_store.dart';
 import '../core/storage/image_byte_cache.dart';
 import '../core/presentation/app_image_provider.dart';
 import '../features/auth/application/auth_controller.dart';
+import '../features/auth/domain/auth_repository.dart';
 import '../features/auth/application/account_overview_controller.dart';
 import '../features/auth/data/api_account_overview_repository.dart';
 import '../features/messages/application/messages_controller.dart';
@@ -71,6 +75,9 @@ import '../features/feed/application/feed_controller.dart';
 import '../features/feed/data/api_feed_repository.dart';
 import '../features/feed/data/app_recommendation_identity_store.dart';
 import '../features/feed/application/app_recommendation_identity.dart';
+import '../features/bili_recommendation/application/bili_recommendation_controller.dart';
+import '../features/bili_recommendation/data/go_bili_recommendation_repository.dart';
+import '../features/bili_recommendation/data/bili_extension_pairing_store.dart';
 import '../features/feed/application/home_controller.dart';
 import '../features/feed/application/watch_later_removal_controller.dart';
 import '../features/feed/data/api_home_repository.dart';
@@ -172,12 +179,18 @@ class AppDependencies {
     this._downloadAccountSubscription,
     this._downloadDiagnosticSubscription,
     this._appRecommendationCredentials,
+    this._goBackendProcess,
+    this.extensionPairingStore,
+    this._extensionPairingSubscription,
   );
 
   final AppDatabase database;
   final ApiRequests requests;
   final BiliApiClient api;
   final SessionRepository session;
+  final GoBackendProcess _goBackendProcess;
+  final BiliExtensionPairingStore extensionPairingStore;
+  final StreamSubscription<AuthState> _extensionPairingSubscription;
   final CredentialStore _appRecommendationCredentials;
   late final appRecommendationIdentity = AppRecommendationIdentityStore(
     database: database,
@@ -256,6 +269,9 @@ class AppDependencies {
   static Future<AppDependencies> create({
     CredentialStore? credentials,
     CredentialStore? appRecommendationCredentials,
+    CredentialStore? goBackendCredentials,
+    CredentialStore? extensionPairingCredentials,
+    String? goBackendExecutablePath,
     AppDatabase? databaseOverride,
     WindowService? windowOverride,
     CoreDiagnosticLog? coreLog,
@@ -497,6 +513,83 @@ class AppDependencies {
         unawaited(downloads.sessionChanged().catchError((Object _) {}));
       }
     });
+    final supportDirectory = await getApplicationSupportDirectory();
+    final extensionPairingStore = BiliExtensionPairingStore(
+      extensionPairingCredentials ??
+          SystemCredentialStore(keyPrefix: 'bilisail.extension_pairing.v1'),
+    );
+    ExtensionPairingConfig? extensionPairing;
+    try {
+      extensionPairing = await extensionPairingStore.read();
+    } on Exception {
+      // A missing or invalid system-secret entry leaves browser pairing off.
+    }
+    final goBackendProcess = await GoBackendProcess.start(
+      executablePath: goBackendExecutablePath,
+      credentials:
+          goBackendCredentials ??
+          SystemCredentialStore(keyPrefix: 'bilisail.go_backend.v1'),
+      databaseDirectory: Directory(
+        path.join(supportDirectory.path, 'go_backend'),
+      ),
+      extensionPairing: extensionPairing,
+    );
+    var pairingInvalidated = false;
+    var pairingActivated = false;
+    final extensionPairingSubscription = session.changes.listen((auth) {
+      if (pairingInvalidated ||
+          auth.status == AuthStatus.restoring ||
+          auth.isBusy ||
+          auth.status == AuthStatus.waitingScan ||
+          auth.status == AuthStatus.waitingConfirm ||
+          auth.status == AuthStatus.waitingPasswordSms ||
+          auth.status == AuthStatus.expired) {
+        return;
+      }
+      unawaited(() async {
+        final startupPairing = extensionPairing;
+        final epoch = requests.sessionEpoch;
+        try {
+          final configured = await extensionPairingStore.read();
+          if (epoch != requests.sessionEpoch || pairingInvalidated) return;
+          if (startupPairing != null &&
+              (!auth.isSignedIn ||
+                  auth.mid != startupPairing.platformAccountId)) {
+            pairingInvalidated = true;
+            await goBackendProcess.stopAfterPairingRevocation();
+          }
+          if (configured != null &&
+              (!auth.isSignedIn || auth.mid != configured.platformAccountId)) {
+            await extensionPairingStore.revokeIfCurrent(configured);
+          }
+          if (startupPairing == null ||
+              pairingActivated ||
+              pairingInvalidated) {
+            return;
+          }
+          final nav = await requests.run(
+            (context) => api.getNav(context: context),
+          );
+          if (nav.isLogin &&
+              nav.mid == startupPairing.platformAccountId &&
+              epoch == requests.sessionEpoch &&
+              !pairingInvalidated) {
+            await goBackendProcess.activateExtension(startupPairing);
+            pairingActivated = true;
+          }
+        } on Exception {
+          // The child starts with pairing disabled. Shut down any old binding
+          // even if its stored record is unavailable during an account change.
+          if (epoch == requests.sessionEpoch &&
+              startupPairing != null &&
+              (!auth.isSignedIn ||
+                  auth.mid != startupPairing.platformAccountId)) {
+            pairingInvalidated = true;
+            await goBackendProcess.stopAfterPairingRevocation();
+          }
+        }
+      }());
+    });
     dependencies = AppDependencies._(
       database,
       requests,
@@ -522,6 +615,9 @@ class AppDependencies {
       downloadDiagnosticSubscription,
       appRecommendationCredentials ??
           SystemCredentialStore(keyPrefix: 'bilisail.app_recommendation.v1'),
+      goBackendProcess,
+      extensionPairingStore,
+      extensionPairingSubscription,
     );
     if (coreLog != null) {
       androidDownloadStorage?.startMediaScanLogging(coreLog);
@@ -536,6 +632,28 @@ class AppDependencies {
       requests,
       accountScope: () => session.accountScope,
     );
+    final feedRepository = ApiFeedRepository(
+      api,
+      requests,
+      appIdentity: appRecommendationIdentity,
+    );
+    final homeRepository = ApiHomeRepository(
+      HomeClient(api),
+      requests,
+      accountScope: () => session.accountScope,
+    );
+    final searchRepository = ApiSearchRepository(api, requests);
+    final watchHistoryRepository = ApiLibraryRepository(
+      WatchHistoryClient(api),
+      requests,
+      accountScope: () => session.accountScope,
+    );
+    final profileRepository = ApiProfileRepository(
+      ProfileClient(api),
+      requests,
+      accountScope: () => session.accountScope,
+    );
+    final goBackendClient = _goBackendProcess.apiClient;
     return ProviderScope(
       overrides: [
         logExportRepositoryProvider.overrideWithValue(logExports),
@@ -548,6 +666,44 @@ class AppDependencies {
         ),
         downloadSourceRepositoryProvider.overrideWithValue(downloadSources),
         sessionEpochProvider.overrideWithValue(() => requests.sessionEpoch),
+        goBackendProcessProvider.overrideWithValue(_goBackendProcess),
+        biliExtensionPairingStoreProvider.overrideWithValue(
+          extensionPairingStore,
+        ),
+        verifiedBiliMidProvider.overrideWith(
+          (ref) =>
+              ref.watch(authControllerProvider.select((state) => state.mid)),
+        ),
+        biliRecommendationSessionProvider.overrideWithValue(
+          _BiliRecommendationSessionPort(session, requests),
+        ),
+        biliSailDataAdapterFactoryProvider.overrideWithValue(
+          (account) => BiliSailDataAdapter(
+            account: account,
+            feed: feedRepository,
+            rankingRepository: feedRepository,
+            searchRepository: searchRepository,
+            library: watchHistoryRepository,
+            favoritesRepository: homeRepository,
+            followingRepository: profileRepository,
+            currentSessionScope: () => session.accountScope,
+          ),
+        ),
+        videoSourceInteractionReporterProvider.overrideWith(
+          (ref) =>
+              (target, actions) => ref
+                  .read(biliRecommendationControllerProvider.notifier)
+                  .recordUserInteractions(videoId: target.id, actions: actions),
+        ),
+        searchQuerySourceReporterProvider.overrideWith(
+          (ref) => ref
+              .read(biliRecommendationControllerProvider.notifier)
+              .recordSearchQuery,
+        ),
+        if (goBackendClient != null)
+          biliRecommendationRepositoryProvider.overrideWithValue(
+            GoBiliRecommendationRepository(goBackendClient),
+          ),
         castMediaRepositoryProvider.overrideWithValue(
           ApiCastMediaRepository(
             api,
@@ -651,23 +807,11 @@ class AppDependencies {
             accountScope: () => session.accountScope,
           ),
         ),
-        feedRepositoryProvider.overrideWithValue(
-          ApiFeedRepository(
-            api,
-            requests,
-            appIdentity: appRecommendationIdentity,
-          ),
-        ),
+        feedRepositoryProvider.overrideWithValue(feedRepository),
         appRecommendationIdentityRepositoryProvider.overrideWithValue(
           appRecommendationIdentity,
         ),
-        homeRepositoryProvider.overrideWithValue(
-          ApiHomeRepository(
-            HomeClient(api),
-            requests,
-            accountScope: () => session.accountScope,
-          ),
-        ),
+        homeRepositoryProvider.overrideWithValue(homeRepository),
         favoriteFolderRepositoryProvider.overrideWithValue(
           ApiFavoriteFolderRepository(
             FavoriteFolderClient(api),
@@ -675,9 +819,7 @@ class AppDependencies {
             accountScope: () => session.accountScope,
           ),
         ),
-        searchRepositoryProvider.overrideWithValue(
-          ApiSearchRepository(api, requests),
-        ),
+        searchRepositoryProvider.overrideWithValue(searchRepository),
         searchHistoryScopeProvider.overrideWith((ref) {
           ref.watch(authControllerProvider.select((state) => state.mid));
           return session.accountScope;
@@ -703,13 +845,7 @@ class AppDependencies {
             accountScope: () => session.accountScope,
           ),
         ),
-        profileRepositoryProvider.overrideWithValue(
-          ApiProfileRepository(
-            ProfileClient(api),
-            requests,
-            accountScope: () => session.accountScope,
-          ),
-        ),
+        profileRepositoryProvider.overrideWithValue(profileRepository),
         videoActionsRepositoryProvider.overrideWithValue(
           ApiVideoActionsRepository(
             VideoActionsClient(api),
@@ -816,13 +952,7 @@ class AppDependencies {
             accountScope: () => session.accountScope,
           ),
         ),
-        libraryRepositoryProvider.overrideWithValue(
-          ApiLibraryRepository(
-            WatchHistoryClient(api),
-            requests,
-            accountScope: () => session.accountScope,
-          ),
-        ),
+        libraryRepositoryProvider.overrideWithValue(watchHistoryRepository),
         settingsRepositoryProvider.overrideWithValue(settings),
         appIconServiceProvider.overrideWithValue(const NativeAppIconService()),
         cdnSpeedTestRepositoryProvider.overrideWithValue(
@@ -858,6 +988,8 @@ class AppDependencies {
     coreLog?.record(CoreDiagnosticEvent.shutdown);
     updates.close();
     try {
+      await _extensionPairingSubscription.cancel();
+      await _goBackendProcess.close();
       await _downloadAccountSubscription.cancel();
       await _downloadDiagnosticSubscription.cancel();
       await downloads.close();
@@ -903,4 +1035,21 @@ class AppDependencies {
       }
     }
   }
+}
+
+final class _BiliRecommendationSessionPort
+    implements BiliRecommendationSessionPort {
+  const _BiliRecommendationSessionPort(this._session, this._requests);
+
+  final SessionRepository _session;
+  final ApiRequests _requests;
+
+  @override
+  String get accountScope => _session.accountScope;
+
+  @override
+  int get sessionEpoch => _requests.sessionEpoch;
+
+  @override
+  Stream<void> get changes => _session.changes.map((_) {});
 }

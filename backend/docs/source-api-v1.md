@@ -12,6 +12,8 @@
 
 ## 能力、账号和数据
 
+`bilisaild` 在启动时为 `BILISAIL_ALLOWED_SOURCES` 明确允许 `bilibili` 的主体登记 `bilibili.Capabilities()`。客户端仍需先以已验证 MID 创建稳定账号映射，再按该账号提交候选；账号切换使用另一个 `bilibili-<MID>` 别名。
+
 下表中的 `S` 表示 `/api/v1/sources/{source}`，`A` 表示 `S/accounts/{account}`。能力声明的类型列表用于校验后续写入。`operations` 是适配器提供给消费者的额外能力声明，权限来自认证主体及账号映射。
 
 | 方法与路径 | 请求与响应 `data` |

@@ -11,6 +11,7 @@ import io.flutter.util.ViewUtils
 
 class MainActivity : AudioServiceActivity() {
     private var applicationExit: MethodChannel? = null
+    private var goBackend: MethodChannel? = null
     private var confirmedExit = false
     private var downloadStorage: DownloadStorageHandler? = null
     private var imageExport: ImageExportHandler? = null
@@ -29,6 +30,14 @@ class MainActivity : AudioServiceActivity() {
             if (call.method == "finishTask") {
                 finishTaskAfterCleanup(flutterEngine)
                 result.success(null)
+            } else {
+                result.notImplemented()
+            }
+        }
+        goBackend = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "bilisail/go_backend")
+        goBackend?.setMethodCallHandler { call, result ->
+            if (call.method == "nativeLibraryDirectory") {
+                result.success(applicationInfo.nativeLibraryDir)
             } else {
                 result.notImplemented()
             }
@@ -115,6 +124,8 @@ class MainActivity : AudioServiceActivity() {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         applicationExit?.setMethodCallHandler(null)
         applicationExit = null
+        goBackend?.setMethodCallHandler(null)
+        goBackend = null
         appRequestDevice?.close()
         appRequestDevice = null
         surfaceBenchmarks?.close()

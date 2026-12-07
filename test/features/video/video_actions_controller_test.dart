@@ -16,13 +16,21 @@ void main() {
   late _Repository repo;
   late ProviderContainer container;
   late VideoActionsController controller;
+  late List<({String action, String? retractedAction})> sourceActions;
   setUp(() async {
     auth = _Auth();
     repo = _Repository();
+    sourceActions = [];
     container = ProviderContainer(
       overrides: [
         authRepositoryProvider.overrideWithValue(auth),
         videoActionsRepositoryProvider.overrideWithValue(repo),
+        videoSourceInteractionReporterProvider.overrideWith(
+          (ref) => (_, actions) async {
+            sourceActions.addAll(actions);
+            return true;
+          },
+        ),
       ],
     );
     container.listen(videoActionsControllerProvider(target), (_, _) {});
@@ -67,8 +75,14 @@ void main() {
       expect(await first, true);
       expect(state().interaction.liked, true);
       expect(state().busy, false);
+      expect(sourceActions, [(action: 'like', retractedAction: null)]);
     },
   );
+  test('failed site writes do not report learning events', () async {
+    repo.failure = const UnknownWriteOutcome();
+    expect(await controller.toggleLike(), false);
+    expect(sourceActions, isEmpty);
+  });
   test(
     'uncertain coin write requires a successful read before another submission',
     () async {

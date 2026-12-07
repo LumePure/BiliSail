@@ -1,0 +1,58 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/CKopoer/BiliSail/backend/extensionbridge"
+	"github.com/CKopoer/BiliSail/backend/internal/recommendation"
+	"github.com/CKopoer/BiliSail/backend/internal/recommendationapi"
+	"github.com/CKopoer/BiliSail/backend/internal/sqlite"
+	"github.com/CKopoer/BiliSail/backend/platform/bilibili"
+	"github.com/CKopoer/BiliSail/backend/sourceapi"
+)
+
+func registerProductRoutes(
+	mux *http.ServeMux,
+	store *sqlite.Store,
+	authenticator sourceapi.Authenticator,
+	principal sourceapi.Principal,
+	now time.Time,
+	extensionOptions *extensionbridge.Options,
+) error {
+	if mux == nil || store == nil || authenticator == nil {
+		return errors.New("product routes require a mux, store and authenticator")
+	}
+	if principal.AllowsSource(bilibili.SourceID) {
+		if _, err := store.UpsertCapabilities(
+			context.Background(),
+			principal.ID,
+			bilibili.SourceID,
+			bilibili.Capabilities(),
+			now.UnixMilli(),
+		); err != nil {
+			return err
+		}
+	}
+
+	service := recommendation.New(store, store, recommendation.Options{})
+	for pattern, handler := range recommendationapi.Routes(service, authenticator) {
+		mux.Handle(pattern, handler)
+	}
+	return registerLegacyExtensionBridge(mux, extensionOptions)
+}
+
+func registerLegacyExtensionBridge(mux *http.ServeMux, options *extensionbridge.Options) error {
+	if options == nil ||
+		options.Pairing == nil ||
+		options.Repository == nil ||
+		options.Origin == "" ||
+		options.CookieHandoff == nil ||
+		options.CookieRequests == nil {
+		return nil
+	}
+	options.Pairing.Register(mux)
+	return extensionbridge.RegisterRoutes(mux, *options)
+}

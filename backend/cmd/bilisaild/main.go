@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -17,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/CKopoer/BiliSail/backend/extensionbridge"
 	"github.com/CKopoer/BiliSail/backend/internal/auth"
 	"github.com/CKopoer/BiliSail/backend/internal/httpapi"
 	"github.com/CKopoer/BiliSail/backend/internal/sqlite"
@@ -38,16 +40,18 @@ func main() {
 }
 
 func run() error {
-	configDir, err := os.UserConfigDir()
-	if err != nil {
-		return fmt.Errorf("resolve user config directory: %w", err)
-	}
-	defaultDB := filepath.Join(configDir, "BiliSail", "backend", "runtime.sqlite")
 	listen := flag.String("listen", envOr("BILISAIL_LISTEN", "127.0.0.1:8420"), "HTTP listen address")
-	dbPath := flag.String("db", envOr("BILISAIL_DB", defaultDB), "SQLite database path")
+	dbPath := flag.String("db", os.Getenv("BILISAIL_DB"), "SQLite database path")
 	tlsCert := flag.String("tls-cert", os.Getenv("BILISAIL_TLS_CERT"), "TLS certificate for non-loopback listening")
 	tlsKey := flag.String("tls-key", os.Getenv("BILISAIL_TLS_KEY"), "TLS private key for non-loopback listening")
 	flag.Parse()
+	if *dbPath == "" {
+		configDir, err := os.UserConfigDir()
+		if err != nil {
+			return fmt.Errorf("resolve user config directory: %w", err)
+		}
+		*dbPath = filepath.Join(configDir, "BiliSail", "backend", "runtime.sqlite")
+	}
 
 	if isTLSRequired(*listen) {
 		if *tlsCert == "" || *tlsKey == "" {
@@ -67,15 +71,19 @@ func run() error {
 		return fmt.Errorf("configure API authentication: %w", err)
 	}
 	var extension *auth.Extension
+	extensionOrigin := ""
 	if record := os.Getenv("BILISAIL_EXTENSION_DEVICE_RECORD"); record != "" {
 		extensionSource := os.Getenv("BILISAIL_EXTENSION_SOURCE")
 		principal := sourceapi.Principal{ID: principalID, AllowedSources: allowedSources}
 		if !principal.AllowsSource(extensionSource) {
 			return errors.New("extension source is outside the API principal's source scope")
 		}
+		extensionOrigin = os.Getenv("BILISAIL_EXTENSION_ORIGIN")
+		extensionEpoch := os.Getenv("BILISAIL_EXTENSION_SESSION_EPOCH")
 		extension, err = auth.NewExtension(auth.ExtensionConfig{
-			Record: record, Origin: os.Getenv("BILISAIL_EXTENSION_ORIGIN"),
+			Record: record, Origin: extensionOrigin,
 			PrincipalID: principalID, SourceID: extensionSource, AccountID: os.Getenv("BILISAIL_EXTENSION_ACCOUNT"),
+			SessionEpoch: extensionEpoch, RequireActivation: extensionEpoch != "",
 		}, token, time.Now)
 		if err != nil {
 			return fmt.Errorf("configure extension pairing: %w", err)
@@ -90,7 +98,16 @@ func run() error {
 	serviceContext, cancelService := context.WithCancel(context.Background())
 	defer cancelService()
 	mux := httpapi.NewHandler(store, authenticator, httpapi.Options{Version: serviceVersion})
-	extension.Register(mux)
+	var extensionOptions *extensionbridge.Options
+	if extension != nil {
+		extensionOptions = &extensionbridge.Options{
+			Pairing: extension, Repository: store, Origin: extensionOrigin, Context: serviceContext,
+		}
+	}
+	principal := sourceapi.Principal{ID: principalID, AllowedSources: allowedSources}
+	if err := registerProductRoutes(mux, store, authenticator, principal, time.Now(), extensionOptions); err != nil {
+		return fmt.Errorf("register product routes: %w", err)
+	}
 	server := &http.Server{
 		Addr:              *listen,
 		Handler:           extension.WithCORS(mux),
@@ -114,9 +131,26 @@ func run() error {
 		serveErrors <- server.Serve(listener)
 	}()
 	log.Printf("BiliSail Go service %s listening on %s", serviceVersion, listener.Addr())
+	if _, err := fmt.Fprintf(os.Stdout, "BILISAIL_READY %s\n", listener.Addr()); err != nil {
+		_ = listener.Close()
+		return fmt.Errorf("publish local service readiness: %w", err)
+	}
 
 	signalContext, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
+	shutdownRequests := make(chan struct{})
+	go func() {
+		scanner := bufio.NewScanner(os.Stdin)
+		for scanner.Scan() {
+			switch scanner.Text() {
+			case "BILISAIL_ACTIVATE_EXTENSION":
+				extension.Activate()
+			case "BILISAIL_SHUTDOWN":
+				close(shutdownRequests)
+				return
+			}
+		}
+	}()
 	select {
 	case err := <-serveErrors:
 		if errors.Is(err, http.ErrServerClosed) {
@@ -124,6 +158,7 @@ func run() error {
 		}
 		return err
 	case <-signalContext.Done():
+	case <-shutdownRequests:
 	}
 	cancelService()
 	shutdownContext, cancelShutdown := context.WithTimeout(context.Background(), 10*time.Second)

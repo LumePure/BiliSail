@@ -220,6 +220,17 @@ try {
   if ($env:GITHUB_ACTIONS -eq 'true' -and $env:GITHUB_OUTPUT) {
     'pub-resolved=true' >> $env:GITHUB_OUTPUT
   }
+  $backendRuntime = $null
+  if ($Target -ne 'ios-arm64') {
+    Invoke-BuildStage 'Go backend runtime compilation' {
+      & (Join-Path $PSScriptRoot 'build-backend-runtime.ps1') -Target $Target | Out-Null
+    }
+    $runtimeFile = if ($isWindowsTarget) { 'bilisaild.exe' } else { 'bilisaild' }
+    $backendRuntime = Join-Path $repoRoot "build/backend-runtime/$Target/$runtimeFile"
+    if (!(Test-Path -LiteralPath $backendRuntime -PathType Leaf)) {
+      throw "Go backend runtime was not produced for $Target."
+    }
+  }
   if ($isWindowsTarget) {
     # Resolve and validate app-local CRT files before the costly mux/app builds.
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
@@ -313,6 +324,7 @@ try {
     'linux-x64' {
       Invoke-BuildCommand flutter @('config', '--enable-linux-desktop')
       Invoke-BuildStage 'Flutter Linux build' { Invoke-BuildDependencyCommand flutter (@('build', 'linux', '--target-platform', 'linux-x64') + $versionArgs) }
+      Copy-Item -LiteralPath $backendRuntime -Destination 'build/linux/x64/release/bundle/bilisaild'
       Invoke-BuildStage 'Linux package and Runtime validation' { Invoke-BuildCommand bash @((Join-Path $PSScriptRoot 'package-linux.sh'), $Version, $releaseDir) }
       $package = Join-Path $releaseDir "$name.AppImage"
       if (!(Test-Path -LiteralPath $package) -or !(Test-Path -LiteralPath (Join-Path $releaseDir "$name.flatpak"))) {
@@ -332,6 +344,7 @@ try {
       try {
         $abis = @($apk.Entries.FullName | Where-Object { $_ -match '^lib/' } | ForEach-Object { $_.Split('/')[1] } | Sort-Object -Unique)
         if ($abis.Count -ne 1 -or $abis[0] -ne 'arm64-v8a') { throw 'APK contains unexpected native ABIs.' }
+        if (!$apk.GetEntry('lib/arm64-v8a/libbilisaild.so')) { throw 'APK is missing the arm64 Go backend runtime.' }
       } finally { $apk.Dispose() }
       $androidVersionCode = Confirm-AndroidApkVersion $package $Version
       Confirm-AndroidMediaNotificationResources $package
@@ -358,6 +371,7 @@ try {
       $staging = Join-Path $outputRoot $name
       Copy-Item -LiteralPath "build/windows/$windowsArch/runner/Release" -Destination $staging -Recurse
       if (!(Test-Path -LiteralPath (Join-Path $staging 'bilisail.exe'))) { throw 'Windows executable is missing.' }
+      Copy-Item -LiteralPath $backendRuntime -Destination (Join-Path $staging 'bilisaild.exe')
       # An existing local build directory can still contain the pre-rename EXE.
       $oldExecutable = Join-Path $staging 'bili_lite.exe'
       if (Test-Path -LiteralPath $oldExecutable) { Remove-Item -LiteralPath $oldExecutable }
@@ -393,7 +407,15 @@ try {
       }
       $staging = Join-Path $outputRoot $name
       New-Item -ItemType Directory -Path $staging -Force | Out-Null
-      Invoke-BuildCommand ditto @('build/macos/Build/Products/Release/BiliSail.app', (Join-Path $staging 'BiliSail.app'))
+      $stagedApp = Join-Path $staging 'BiliSail.app'
+      Invoke-BuildCommand ditto @('build/macos/Build/Products/Release/BiliSail.app', $stagedApp)
+      $sidecar = Join-Path $stagedApp 'Contents/MacOS/bilisaild'
+      Copy-Item -LiteralPath $backendRuntime -Destination $sidecar
+      $entitlements = Join-Path $repoRoot 'macos/Runner/Release.entitlements'
+      Invoke-BuildStage 'Sign macOS Go runtime sidecar' {
+        Invoke-BuildCommand codesign @('--force', '--sign', '-', '--entitlements', $entitlements, $sidecar)
+        Invoke-BuildCommand codesign @('--force', '--sign', '-', '--entitlements', $entitlements, $stagedApp)
+      }
       $infoPlist = Join-Path $staging 'BiliSail.app/Contents/Info.plist'
       $macosVersionName = & plutil -extract CFBundleShortVersionString raw -o - $infoPlist
       if ($LASTEXITCODE -ne 0 -or $macosVersionName -cne $buildName) { throw 'macOS bundle version name does not match.' }
