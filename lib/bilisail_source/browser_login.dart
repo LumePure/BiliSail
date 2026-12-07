@@ -25,7 +25,10 @@ final class BiliSailBrowserLogin {
     required List<int> bytes,
     required RequestCancellation cancellation,
   }) async {
-    if (_auth.current.isSignedIn || _auth.current.isBusy) {
+    final initial = _auth.current;
+    if (initial.status != AuthStatus.guest &&
+        initial.status != AuthStatus.failed &&
+        initial.status != AuthStatus.expired) {
       throw const BiliSailSourceFailure(
         'login_unavailable',
         'Finish or sign out of the current BiliSail session first.',
@@ -39,6 +42,12 @@ final class BiliSailBrowserLogin {
       throw const BiliSailSourceFailure(
         'account_scope_mismatch',
         'Browser login does not match the paired Bilibili account.',
+      );
+    }
+    if (!identical(_auth.current, initial)) {
+      throw const BiliSailSourceFailure(
+        'login_unavailable',
+        'The BiliSail account changed during browser authentication.',
       );
     }
     final attempt = _auth.beginWebLogin();

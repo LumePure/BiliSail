@@ -83,8 +83,8 @@ type AccountScope struct {
 // Bilibili, matched the bound MID and committed it in its existing secure
 // storage. The caller must not skip validation based on the legacy flag.
 type CredentialHandoff interface {
-	ReadyForBilibiliCookie(ctx context.Context, scope AccountScope) bool
-	AcceptBilibiliCookie(ctx context.Context, scope AccountScope, cookie []byte) error
+	BilibiliCookieWindow(ctx context.Context, scope AccountScope) string
+	AcceptBilibiliCookie(ctx context.Context, scope AccountScope, window string, cookie []byte) error
 }
 
 type bridge struct {
@@ -92,6 +92,11 @@ type bridge struct {
 	mu              sync.Mutex
 	active          map[string]claimedAttempt
 	cookieApprovals map[string]cookieApproval
+	importSession   struct {
+		window string
+		mid    string
+		epoch  int64
+	}
 }
 
 type claimedAttempt struct {
@@ -108,9 +113,11 @@ type cookieApproval struct {
 	host       string
 	scheme     string
 	scope      AccountScope
+	window     string
 	mid        string
 	epoch      int64
 	expiresAt  time.Time
+	stream     context.Context
 }
 
 // RegisterRoutes mounts the legacy HTTP and WebSocket routes onto the same mux
@@ -194,7 +201,11 @@ func (b *bridge) authorized(next func(http.ResponseWriter, *http.Request, Accoun
 			writeLegacyError(w, http.StatusUnauthorized, "extension_unauthenticated")
 			return
 		}
-		scope, err := b.scopeFor(r.Context(), session.PrincipalID, session.SourceID, session.AccountID)
+		if session.CookieImportOnly && r.URL.Path != "/api/bilibili/cookie" {
+			writeLegacyError(w, http.StatusForbidden, "cookie_import_only")
+			return
+		}
+		scope, err := b.scopeFor(r.Context(), session)
 		if err != nil {
 			writeBridgeError(w, err)
 			return
@@ -208,7 +219,7 @@ func (b *bridge) authorized(next func(http.ResponseWriter, *http.Request, Accoun
 			writeLegacyError(w, http.StatusConflict, "bilibili_account_mismatch")
 			return
 		}
-		matches, currentEpoch, err := b.options.Repository.ObserveBilibiliSession(r.Context(), scope.PrincipalID, scope.SourceID, scope.AccountID, mid, epoch, b.nowMs())
+		matches, currentEpoch, err := b.observeBrowserSession(r.Context(), session, scope, mid, epoch)
 		if err != nil {
 			writeBridgeError(w, err)
 			return
@@ -225,7 +236,7 @@ func (b *bridge) authorized(next func(http.ResponseWriter, *http.Request, Accoun
 	})
 }
 
-func (b *bridge) authorizedSession(next func(http.ResponseWriter, *http.Request, AccountScope, string, int64)) http.Handler {
+func (b *bridge) authorizedSession(next func(http.ResponseWriter, *http.Request, auth.ExtensionSession, AccountScope, string, int64)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		originlessGET := r.Method == http.MethodGet && r.Header.Get("Origin") == ""
 		if !originlessGET && !b.originAllowed(w, r) {
@@ -236,7 +247,7 @@ func (b *bridge) authorizedSession(next func(http.ResponseWriter, *http.Request,
 			writeLegacyError(w, http.StatusUnauthorized, "extension_unauthenticated")
 			return
 		}
-		scope, err := b.scopeFor(r.Context(), session.PrincipalID, session.SourceID, session.AccountID)
+		scope, err := b.scopeFor(r.Context(), session)
 		if err != nil {
 			writeBridgeError(w, err)
 			return
@@ -246,16 +257,16 @@ func (b *bridge) authorizedSession(next func(http.ResponseWriter, *http.Request,
 			writeLegacyError(w, http.StatusBadRequest, "invalid_bilibili_session")
 			return
 		}
-		next(w, r, scope, mid, epoch)
+		next(w, r, session, scope, mid, epoch)
 	})
 }
 
-func (b *bridge) observeSession(w http.ResponseWriter, r *http.Request, scope AccountScope, mid string, epoch int64) {
+func (b *bridge) observeSession(w http.ResponseWriter, r *http.Request, session auth.ExtensionSession, scope AccountScope, mid string, epoch int64) {
 	if mid != "0" && mid != scope.PlatformAccountID {
 		writeLegacyError(w, http.StatusConflict, "bilibili_account_mismatch")
 		return
 	}
-	matches, currentEpoch, err := b.options.Repository.ObserveBilibiliSession(r.Context(), scope.PrincipalID, scope.SourceID, scope.AccountID, mid, epoch, b.nowMs())
+	matches, currentEpoch, err := b.observeBrowserSession(r.Context(), session, scope, mid, epoch)
 	if err != nil {
 		writeBridgeError(w, err)
 		return
@@ -309,9 +320,21 @@ func queryOptionalSession(r *http.Request) (string, int64, bool, error) {
 	return mid, epoch, true, nil
 }
 
-func (b *bridge) scopeFor(ctx context.Context, principalID, sourceID, accountID string) (AccountScope, error) {
+func (b *bridge) scopeFor(ctx context.Context, session auth.ExtensionSession) (AccountScope, error) {
+	principalID, sourceID, accountID := session.PrincipalID, session.SourceID, session.AccountID
 	if sourceID != bilibili.SourceID || principalID == "" || accountID == "" {
 		return AccountScope{}, sourceapi.Error(http.StatusForbidden, "account_scope_denied", "extension session is not bound to a Bilibili account")
+	}
+	if session.CookieImportOnly {
+		alias, mid, err := bilibili.StableAccountAlias(strings.TrimPrefix(accountID, "bilibili-"))
+		if err != nil || alias != accountID || b.options.CookieHandoff == nil {
+			return AccountScope{}, sourceapi.Error(http.StatusForbidden, "account_scope_denied", "invalid browser login account binding")
+		}
+		scope := AccountScope{PrincipalID: principalID, SourceID: sourceID, AccountID: accountID, PlatformAccountID: mid}
+		if b.options.CookieHandoff.BilibiliCookieWindow(ctx, scope) == "" {
+			return AccountScope{}, sourceapi.Error(http.StatusForbidden, "credential_handoff_not_requested", "browser login was not requested")
+		}
+		return scope, nil
 	}
 	account, err := b.options.Repository.GetAccount(ctx, principalID, sourceID, accountID)
 	if err != nil {
@@ -322,6 +345,24 @@ func (b *bridge) scopeFor(ctx context.Context, principalID, sourceID, accountID 
 		return AccountScope{}, sourceapi.Error(http.StatusConflict, "account_mapping_conflict", "Bilibili account mapping is missing its platform identity")
 	}
 	return AccountScope{PrincipalID: principalID, SourceID: sourceID, AccountID: accountID, PlatformAccountID: account.PlatformAccountID}, nil
+}
+
+func (b *bridge) observeBrowserSession(ctx context.Context, session auth.ExtensionSession, scope AccountScope, mid string, epoch int64) (bool, int64, error) {
+	if !session.CookieImportOnly {
+		return b.options.Repository.ObserveBilibiliSession(ctx, scope.PrincipalID, scope.SourceID, scope.AccountID, mid, epoch, b.nowMs())
+	}
+	window := b.options.CookieHandoff.BilibiliCookieWindow(ctx, scope)
+	if window == "" {
+		return false, 0, nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.importSession.window != window || epoch > b.importSession.epoch {
+		b.importSession.window = window
+		b.importSession.epoch = epoch
+		b.importSession.mid = mid
+	}
+	return b.importSession.mid == mid && mid == scope.PlatformAccountID, b.importSession.epoch, nil
 }
 
 func (b *bridge) nextTask(w http.ResponseWriter, r *http.Request, scope AccountScope) {
@@ -515,7 +556,8 @@ func (b *bridge) events(w http.ResponseWriter, r *http.Request, scope AccountSco
 }
 
 func (b *bridge) cookie(w http.ResponseWriter, r *http.Request, scope AccountScope) {
-	if !b.canHandoffCookie(w, r, scope, true) {
+	approval := b.cookieWindow(w, r, scope, true)
+	if approval == nil {
 		return
 	}
 	var input struct {
@@ -526,8 +568,13 @@ func (b *bridge) cookie(w http.ResponseWriter, r *http.Request, scope AccountSco
 		return
 	}
 	cookie := []byte(input.Cookie)
+	input.Cookie = ""
 	defer clear(cookie)
-	if err := b.options.CookieHandoff.AcceptBilibiliCookie(r.Context(), scope, cookie); err != nil {
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	stop := context.AfterFunc(approval.stream, cancel)
+	defer stop()
+	if err := b.options.CookieHandoff.AcceptBilibiliCookie(ctx, scope, approval.window, cookie); err != nil {
 		writeLegacyJSON(w, http.StatusOK, map[string]any{
 			"ok": false, "authenticated": false, "error_code": "cookie_invalid",
 		})
@@ -537,56 +584,55 @@ func (b *bridge) cookie(w http.ResponseWriter, r *http.Request, scope AccountSco
 }
 
 func (b *bridge) cookieAvailability(w http.ResponseWriter, r *http.Request, scope AccountScope) {
-	if b.canHandoffCookie(w, r, scope, false) {
+	if b.cookieWindow(w, r, scope, false) != nil {
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
-func (b *bridge) canHandoffCookie(w http.ResponseWriter, r *http.Request, scope AccountScope, consume bool) bool {
+func (b *bridge) cookieWindow(w http.ResponseWriter, r *http.Request, scope AccountScope, consume bool) *cookieApproval {
 	remote, _, err := net.SplitHostPort(r.RemoteAddr)
 	ip := net.ParseIP(remote)
 	if err != nil || ip == nil || !ip.IsLoopback() {
 		writeLegacyError(w, http.StatusForbidden, "local_handoff_required")
-		return false
+		return nil
 	}
 	if b.options.CookieHandoff == nil {
 		writeLegacyError(w, http.StatusServiceUnavailable, "credential_handoff_unavailable")
-		return false
+		return nil
 	}
 	mid, epoch, err := sessionHeaders(r)
 	if err != nil {
 		writeLegacyError(w, http.StatusBadRequest, "invalid_bilibili_session")
-		return false
+		return nil
 	}
 	requestID := strings.TrimSpace(r.Header.Get("X-Bili-Cookie-Request-ID"))
-	if !b.options.CookieHandoff.ReadyForBilibiliCookie(r.Context(), scope) {
-		writeLegacyError(w, http.StatusConflict, "credential_handoff_not_requested")
-		return false
+	window := b.options.CookieHandoff.BilibiliCookieWindow(r.Context(), scope)
+	if window != "" && requestID != "" {
+		if approval := b.cookieApprovalForRequest(r, requestID, scope, window, mid, epoch, consume); approval != nil {
+			return approval
+		}
 	}
-	if requestID == "" || !b.cookieApprovalMatches(r, requestID, scope, mid, epoch, consume) {
-		writeLegacyError(w, http.StatusConflict, "credential_handoff_not_requested")
-		return false
-	}
-	return true
+	writeLegacyError(w, http.StatusConflict, "credential_handoff_not_requested")
+	return nil
 }
 
-func (b *bridge) cookieApprovalMatches(r *http.Request, requestID string, scope AccountScope, mid string, epoch int64, consume bool) bool {
+func (b *bridge) cookieApprovalForRequest(r *http.Request, requestID string, scope AccountScope, window, mid string, epoch int64, consume bool) *cookieApproval {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	approval, ok := b.cookieApprovals[requestID]
 	if !ok {
-		return false
+		return nil
 	}
-	if !b.options.Now().Before(approval.expiresAt) || approval.scope != scope || approval.mid != mid || approval.epoch != epoch ||
+	if !b.options.Now().Before(approval.expiresAt) || approval.stream.Err() != nil || approval.scope != scope || approval.window != window || approval.mid != mid || approval.epoch != epoch ||
 		approval.host != r.Host || approval.scheme != requestScheme(r) || approval.sessionKey != extensionSessionKey(r) {
 		delete(b.cookieApprovals, requestID)
-		return false
+		return nil
 	}
 	if consume {
 		delete(b.cookieApprovals, requestID)
 	}
-	return true
+	return &approval
 }
 
 func extensionSessionKey(r *http.Request) string {
@@ -658,7 +704,7 @@ func (b *bridge) runtimeStream(w http.ResponseWriter, r *http.Request) {
 		writeLegacyError(w, http.StatusUnauthorized, "extension_unauthenticated")
 		return
 	}
-	scope, err := b.scopeFor(r.Context(), session.PrincipalID, session.SourceID, session.AccountID)
+	scope, err := b.scopeFor(r.Context(), session)
 	if err != nil {
 		writeBridgeError(w, err)
 		return
@@ -681,7 +727,7 @@ func (b *bridge) runtimeStream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if mid == "0" {
-			_, currentEpoch, observeErr := b.options.Repository.ObserveBilibiliSession(r.Context(), scope.PrincipalID, scope.SourceID, scope.AccountID, mid, sessionEpoch, b.nowMs())
+			_, currentEpoch, observeErr := b.observeBrowserSession(r.Context(), session, scope, mid, sessionEpoch)
 			if observeErr != nil {
 				writeBridgeError(w, observeErr)
 				return
@@ -692,7 +738,7 @@ func (b *bridge) runtimeStream(w http.ResponseWriter, r *http.Request) {
 			}
 		} else if mid == scope.PlatformAccountID {
 			var currentEpoch int64
-			matches, currentEpoch, err = b.options.Repository.ObserveBilibiliSession(r.Context(), scope.PrincipalID, scope.SourceID, scope.AccountID, mid, sessionEpoch, b.nowMs())
+			matches, currentEpoch, err = b.observeBrowserSession(r.Context(), session, scope, mid, sessionEpoch)
 			if err != nil {
 				writeBridgeError(w, err)
 				return
@@ -730,12 +776,10 @@ func (b *bridge) runtimeStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer connection.Close()
-	var issuedCookieApprovalIDs []string
+	var issuedCookieApprovalID string
 	defer func() {
 		b.mu.Lock()
-		for _, requestID := range issuedCookieApprovalIDs {
-			delete(b.cookieApprovals, requestID)
-		}
+		delete(b.cookieApprovals, issuedCookieApprovalID)
 		b.mu.Unlock()
 	}()
 	streamContext, cancelStream := context.WithCancel(b.options.Context)
@@ -783,13 +827,16 @@ func (b *bridge) runtimeStream(w http.ResponseWriter, r *http.Request) {
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
 	var cookieRequests <-chan struct{}
+	var importWindow string
 	if activeBilibiliSession && b.options.CookieHandoff != nil && b.options.CookieRequests != nil {
+		importWindow = b.options.CookieHandoff.BilibiliCookieWindow(streamContext, scope)
 		cookieRequests = b.options.CookieRequests(streamContext, scope)
 	}
 	lastEventID := int64(0)
 	var pendingTaskWakeAtMs []int64
 	for {
-		if _, err := b.options.Pairing.AuthorizeWebSocket(r); err != nil || !b.options.Now().Before(session.ExpiresAt) {
+		current, err := b.options.Pairing.AuthorizeWebSocket(r)
+		if err != nil || current.CookieImportOnly != session.CookieImportOnly || !b.options.Now().Before(session.ExpiresAt) {
 			_ = connection.SetWriteDeadline(time.Now().Add(time.Second))
 			_ = writeWebSocketClose(buffer.Writer, 4401)
 			return
@@ -805,10 +852,12 @@ func (b *bridge) runtimeStream(w http.ResponseWriter, r *http.Request) {
 			if _, err := b.options.Pairing.AuthorizeWebSocket(r); err != nil {
 				return
 			}
-			if !activeBilibiliSession || !b.streamBilibiliSessionCurrent(streamContext, scope, mid, sessionEpoch) {
+			window := b.options.CookieHandoff.BilibiliCookieWindow(streamContext, scope)
+			if window == "" || (session.CookieImportOnly && window != importWindow) {
 				continue
 			}
-			if !b.options.CookieHandoff.ReadyForBilibiliCookie(streamContext, scope) {
+			matches, currentEpoch, err := b.observeBrowserSession(streamContext, session, scope, mid, sessionEpoch)
+			if !activeBilibiliSession || err != nil || !matches || currentEpoch != sessionEpoch {
 				continue
 			}
 			requestID, err := newCookieRequestID()
@@ -818,9 +867,10 @@ func (b *bridge) runtimeStream(w http.ResponseWriter, r *http.Request) {
 			b.mu.Lock()
 			b.cookieApprovals[requestID] = cookieApproval{
 				sessionKey: extensionSessionKey(r), host: r.Host, scheme: requestScheme(r),
-				scope: scope, mid: mid, epoch: sessionEpoch, expiresAt: b.options.Now().Add(2 * time.Minute),
+				scope: scope, window: window, mid: mid, epoch: sessionEpoch, expiresAt: b.options.Now().Add(2 * time.Minute), stream: streamContext,
 			}
-			issuedCookieApprovalIDs = append(issuedCookieApprovalIDs, requestID)
+			delete(b.cookieApprovals, issuedCookieApprovalID)
+			issuedCookieApprovalID = requestID
 			b.mu.Unlock()
 			_ = connection.SetWriteDeadline(time.Now().Add(time.Second))
 			if err := writeWebSocketJSON(buffer.Writer, map[string]any{"type": "bilibili_cookie_sync_requested", "request_id": requestID, "expires_at_ms": b.options.Now().Add(2 * time.Minute).UnixMilli()}); err != nil {
@@ -847,7 +897,7 @@ func (b *bridge) runtimeStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-ticker.C:
-			if !activeBilibiliSession {
+			if !activeBilibiliSession || session.CookieImportOnly {
 				continue
 			}
 			dueTaskWakes := 0
@@ -956,11 +1006,6 @@ func (b *bridge) publishTaskSignals(ctx context.Context, connection net.Conn, wr
 func (b *bridge) streamSessionStateCurrent(ctx context.Context, scope AccountScope, mid string, epoch int64) (bool, bool) {
 	matches, currentEpoch, err := b.options.Repository.ObserveBilibiliSession(ctx, scope.PrincipalID, scope.SourceID, scope.AccountID, mid, epoch, b.nowMs())
 	return err == nil && currentEpoch == epoch, matches
-}
-
-func (b *bridge) streamBilibiliSessionCurrent(ctx context.Context, scope AccountScope, mid string, epoch int64) bool {
-	current, matches := b.streamSessionStateCurrent(ctx, scope, mid, epoch)
-	return current && matches
 }
 
 func (b *bridge) nowMs() int64 { return b.options.Now().UnixMilli() }

@@ -8,7 +8,9 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../../../domain/user.dart';
 import '../../../shared/ui/network_avatar.dart';
 import '../application/auth_controller.dart';
+import '../application/browser_login_import.dart';
 import '../domain/auth_repository.dart';
+import 'browser_login_import_dialog.dart';
 import 'web_login_presenter.dart';
 import 'password_sms_login_dialog.dart';
 import '../../../shared/ui/app_dialog.dart';
@@ -26,6 +28,7 @@ class _AccountDialogState extends ConsumerState<AccountDialog>
   late final AuthRepository _repository;
   bool _openingWeb = false;
   bool _openingPasswordSms = false;
+  bool _openingBrowserImport = false;
   int _generation = 0;
 
   @override
@@ -37,7 +40,7 @@ class _AccountDialogState extends ConsumerState<AccountDialog>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (_openingPasswordSms) return;
+    if (_openingPasswordSms || _openingBrowserImport) return;
     if ((state == AppLifecycleState.paused ||
             state == AppLifecycleState.hidden) &&
         _repository.current.status != AuthStatus.waitingWeb) {
@@ -105,6 +108,7 @@ class _AccountDialogState extends ConsumerState<AccountDialog>
   Widget build(BuildContext context) {
     final auth = ref.watch(authControllerProvider);
     final controller = ref.read(authControllerProvider.notifier);
+    final browserImport = ref.watch(browserLoginImportProvider);
     return PopScope(
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) {
@@ -248,6 +252,34 @@ class _AccountDialogState extends ConsumerState<AccountDialog>
                                   ? null
                                   : () => unawaited(_openWebLogin()),
                               child: const Text('官网登录'),
+                            ),
+                          ],
+                          if (browserImport != null) ...[
+                            const SizedBox(height: 12),
+                            OutlinedButton(
+                              onPressed: auth.isBusy || _openingBrowserImport
+                                  ? null
+                                  : () async {
+                                      setState(
+                                        () => _openingBrowserImport = true,
+                                      );
+                                      try {
+                                        await showAppDialog<void>(
+                                          context: context,
+                                          builder: (_) =>
+                                              BrowserLoginImportDialog(
+                                                flow: browserImport,
+                                              ),
+                                        );
+                                      } finally {
+                                        if (mounted) {
+                                          setState(
+                                            () => _openingBrowserImport = false,
+                                          );
+                                        }
+                                      }
+                                    },
+                              child: const Text('从浏览器登录'),
                             ),
                           ],
                         ],

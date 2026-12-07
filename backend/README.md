@@ -21,7 +21,7 @@ rtk proxy ./build/bilisaild.exe --listen 127.0.0.1:0 --db build/source-api/runti
 
 `tool/build-release.ps1` 在支持的平台先调用 `tool/build-backend-runtime.ps1` 编译同版本 Go sidecar，再把它放入应用运行包：Windows/Linux 放在 Flutter 可执行文件旁，macOS 放在 `.app/Contents/MacOS` 并与应用一起签名，Android arm64 放入 APK 的 `arm64-v8a` native library 目录。BiliSail 从该平台目录启动子进程；开发构建可用 `BILISAIL_BACKEND_EXECUTABLE` 覆盖路径。iOS 不支持这种进程型后端。交叉编译通过不等于设备进程启动已验收；Android 和 macOS 的实机/签名启动仍以 BiliSail 记录为准。
 
-BiliSail 默认传入本机 API token、主体和 `bilibili` 来源范围。该 token 可读写当前主体的推荐与画像。用户配置扩展配对后，子进程还接收设备密钥摘要、精确 Origin、账号映射和本次启动的短期标识。Flutter 核验当前 B 站 MID 后，通过子进程标准输入开启扩展配对和任务/行为桥接。配对身份不可访问画像。当前 App 的 Cookie 请求返回 `503 credential_handoff_unavailable`。
+BiliSail 默认传入本机 API token、主体和 `bilibili` 来源范围。该 token 可读写当前主体的推荐与画像。用户配置扩展配对后，子进程还接收设备密钥摘要、精确 Origin、账号映射和本次启动的短期标识。桌面应用可在登录弹窗发起限时 Cookie 交接。Flutter 核验当前 B 站 MID 后，通过子进程标准输入开放扩展的任务和行为桥接。登录过程与用户操作见[从浏览器登录哔帆](../docs/validation/browser-cookie-import.md)。
 
 ## 开始接入
 
