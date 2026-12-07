@@ -110,6 +110,14 @@ android {
             signingConfig = signingConfigs.getByName(if (isDevelopmentBuild || usePreviewSigning) "debug" else "release")
         }
     }
+
+    packaging {
+        jniLibs {
+            // The Go helper is executed from the installed, read-only native library directory.
+            useLegacyPackaging = true
+            keepDebugSymbols += "**/libbilisaild.so"
+        }
+    }
 }
 
 // Debug builds need no release credentials; release builds must never silently

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../domain/app_failure.dart';
@@ -11,6 +13,11 @@ final searchRepositoryProvider = Provider<SearchRepository>(
 
 final searchControllerProvider =
     NotifierProvider<SearchController, SearchState>(SearchController.new);
+
+typedef SearchQuerySourceReporter = Future<bool> Function(String query);
+final searchQuerySourceReporterProvider = Provider<SearchQuerySourceReporter?>(
+  (ref) => null,
+);
 
 enum SearchFilterField {
   duration,
@@ -117,6 +124,7 @@ final class SearchController extends Notifier<SearchState> {
       query: input.trim(),
       counts: input.trim() == state.query ? null : const {},
     ),
+    reportSearchQuery: true,
   );
 
   Future<void> refresh() => _reload(state);
@@ -248,7 +256,10 @@ final class SearchController extends Notifier<SearchState> {
         cancellation: cancellation,
       );
 
-  Future<void> _reload(SearchState request) async {
+  Future<void> _reload(
+    SearchState request, {
+    bool reportSearchQuery = false,
+  }) async {
     final generation = ++_generation;
     _cancellation?.cancel();
     _page = 0;
@@ -277,6 +288,10 @@ final class SearchController extends Notifier<SearchState> {
         counts: _categoryCounts(request, result),
         hasMore: result.hasMore,
       );
+      if (reportSearchQuery && request.query.isNotEmpty) {
+        final report = ref.read(searchQuerySourceReporterProvider);
+        if (report != null) unawaited(report(request.query));
+      }
     } catch (error, stackTrace) {
       if (!ref.mounted || generation != _generation) return;
       if (_cancelled(error)) {

@@ -8,6 +8,12 @@ import '../domain/video_actions_repository.dart';
 final videoActionsRepositoryProvider = Provider<VideoActionsRepository>(
   (ref) => throw UnimplementedError('VideoActionsRepository'),
 );
+typedef VideoSourceInteractionReporter = Future<bool> Function(
+  VideoActionTarget target,
+  List<({String action, String? retractedAction})> actions,
+);
+final videoSourceInteractionReporterProvider =
+    Provider<VideoSourceInteractionReporter?>((ref) => null);
 final videoActionsControllerProvider = NotifierProvider.autoDispose
     .family<VideoActionsController, VideoActionsState, VideoActionTarget>(
       VideoActionsController.new,
@@ -120,6 +126,7 @@ class VideoActionsController extends Notifier<VideoActionsState> {
     operation,
     VideoActionsState Function(VideoActionsState) success, {
     RequestCancellation? lifetime,
+    List<({String action, String? retractedAction})> sourceActions = const [],
   }) async {
     if (!state.signedIn || state.busy || state.uncertain.contains(action)) {
       return false;
@@ -134,7 +141,19 @@ class VideoActionsController extends Notifier<VideoActionsState> {
     try {
       await operation(repo, _cancellation);
       if (!_current(generation, scope)) return false;
-      state = success(state).copyWith(busy: false, message: '操作成功');
+      var message = '操作成功';
+      if (sourceActions.isNotEmpty) {
+        final reporter = ref.read(videoSourceInteractionReporterProvider);
+        var synced = false;
+        try {
+          synced = await reporter?.call(target, sourceActions) ?? false;
+        } on Object {
+          // A learning-service outage must not change the Bilibili write result.
+        }
+        if (!_current(generation, scope)) return false;
+        if (!synced) message = '操作成功；本机学习记录暂未同步';
+      }
+      state = success(state).copyWith(busy: false, message: message);
       return true;
     } catch (e) {
       if (!_current(generation, scope)) return false;
@@ -167,6 +186,12 @@ class VideoActionsController extends Notifier<VideoActionsState> {
       'like',
       (r, c) => r.like(target, liked, c),
       (s) => s.copyWith(interaction: s.interaction.copyWith(liked: liked)),
+      sourceActions: [
+        (
+          action: liked ? 'like' : 'feedback',
+          retractedAction: liked ? null : 'like',
+        ),
+      ],
     );
   }
 
@@ -186,6 +211,7 @@ class VideoActionsController extends Notifier<VideoActionsState> {
         interaction: s.interaction.copyWith(coins: s.interaction.coins + count),
       ),
       lifetime: lifetime,
+      sourceActions: const [(action: 'coin', retractedAction: null)],
     );
   }
 
@@ -194,17 +220,19 @@ class VideoActionsController extends Notifier<VideoActionsState> {
         .where((f) => f.containsVideo)
         .map((f) => f.id)
         .toSet();
+    final added = selected.difference(initial);
+    final removed = initial.difference(selected);
     return _perform(
       'favorite',
-      (r, c) => r.favorite(
-        target,
-        selected.difference(initial).toList(),
-        initial.difference(selected).toList(),
-        c,
-      ),
+      (r, c) => r.favorite(target, added.toList(), removed.toList(), c),
       (s) => s.copyWith(
         interaction: s.interaction.copyWith(favorited: selected.isNotEmpty),
       ),
+      sourceActions: [
+        if (added.isNotEmpty) (action: 'favorite', retractedAction: null),
+        if (removed.isNotEmpty)
+          (action: 'feedback', retractedAction: 'favorite'),
+      ],
     );
   }
 
@@ -235,18 +263,23 @@ class VideoActionsController extends Notifier<VideoActionsState> {
       return false;
     }
     String? id;
-    final success = await _perform('send', (r, c) async {
-      id = await r.sendDanmaku(
-        target,
-        cid,
-        message,
-        position,
-        mode,
-        color,
-        c,
-        colorful: colorful,
-      );
-    }, (s) => s);
+    final success = await _perform(
+      'send',
+      (r, c) async {
+        id = await r.sendDanmaku(
+          target,
+          cid,
+          message,
+          position,
+          mode,
+          color,
+          c,
+          colorful: colorful,
+        );
+      },
+      (s) => s,
+      sourceActions: const [(action: 'comment', retractedAction: null)],
+    );
     if (success) onSent?.call(id);
     return success;
   }

@@ -25,7 +25,7 @@ work="$(dirname "$output")/linux-package-work"
 [[ ! -e "$work" ]] || { echo "Staging already exists: $work" >&2; exit 1; }
 mkdir -p "$work/tools" "$work/AppDir/usr/bin" "$work/AppDir/usr/share/doc/bilisail"
 bundle="$repo/build/linux/x64/release/bundle"
-for required in bilisail lib/libflutter_linux_gtk.so lib/libapp.so lib/libbili_mux.so lib/libwebview_all_linux_plugin.so data/icudtl.dat; do
+for required in bilisail bilisaild lib/libflutter_linux_gtk.so lib/libapp.so lib/libbili_mux.so lib/libwebview_all_linux_plugin.so data/icudtl.dat; do
   [[ -s "$bundle/$required" ]] || { echo "Missing bundle file: $required" >&2; exit 1; }
 done
 cp -a "$bundle/." "$work/AppDir/usr/bin/"
@@ -61,7 +61,8 @@ for process in "$work/AppDir/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1"/WebKit*Pro
 done
 run_stage 'Populate AppDir and GTK dependencies' "$work/tools/linuxdeploy-x86_64.AppImage" --appdir "$work/AppDir" \
   "${webkit_arguments[@]}" \
-  --executable "$work/AppDir/usr/bin/bilisail" --library "$mpv" \
+  --executable "$work/AppDir/usr/bin/bilisail" \
+  --executable "$work/AppDir/usr/bin/bilisaild" --library "$mpv" \
   --desktop-file "$repo/linux/packaging/dev.bilisail.bilisail.desktop" \
   --icon-file "$repo/linux/packaging/dev.bilisail.bilisail.png" --plugin gtk
 

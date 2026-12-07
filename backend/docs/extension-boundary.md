@@ -17,7 +17,7 @@
 服务的配对、存活和认证状态沿用上表 HTTP 形状。默认关闭配对。启用时从受控环境向服务传入 `BILISAIL_EXTENSION_DEVICE_RECORD`（上游格式 `key_id:sha256(secret)`）、`BILISAIL_EXTENSION_ORIGIN`（浏览器实际扩展 Origin）、`BILISAIL_EXTENSION_SOURCE` 和 `BILISAIL_EXTENSION_ACCOUNT`。旧扩展持有 `obc_ext_<key_id>.<secret>`，原有交换请求可以原样使用。扩展会话有效 1 小时，绑定主体、来源、账号、扩展 Origin 与配置记录。重启使用同样配置时可继续使用，换绑或轮换后旧会话失效。服务 API Bearer 和扩展 Bearer 各自授权独立入口。当前配对 Origin 校验支持 Chrome `chrome-extension://` 和 Firefox `moz-extension://`。Safari 构建可以成功，不代表 Safari Origin 可以完成配对或已验收。
 
 1. 从 BiliSail 已核验的账号取得 MID，调用 `bilibili.RegisterAccount(ctx, store, principalID, mid, displayName, now.UnixMilli())`。配置来源为 `bilibili`、账号为返回的 `bilibili-<MID>`，并确保服务主体允许该来源。切换账号用另一条映射。
-2. 保留 `pairing.Register(mux)` 提供存活和配对接口。启用 B 站配对时，在同一 mux 调用 `extensionbridge.RegisterRoutes(mux, extensionbridge.Options{Pairing: pairing, Repository: store, Origin: origin, Context: serviceContext})`，把配置配对时的 Origin 原样传入。把启动返回的错误作为配置错误处理。WebSocket 升级要求 HTTP/1.1；转发时保留 Upgrade/Connection，访问日志不记录查询或凭据。
+2. 只有配对对象、repository 和明确的扩展 Origin 都存在时才注册浏览器任务/事件路由；Cookie 能力是可选项。`CookieHandoff` 与 `CookieRequests` 缺失时，配对、任务、事件和 WebSocket 仍可使用，Cookie 探测/接收以 `503 credential_handoff_unavailable` 拒绝。不能把 Cookie 不可用误作整条扩展链关闭。WebSocket 升级要求 HTTP/1.1；转发时保留 Upgrade/Connection，访问日志不记录查询或凭据。
 3. 通过已绑定账号的 v1 接口入队 `search` 任务，负载包含 `query`。需要时带 `limit`、`page`、`page_size`、`order`、`pubtime_begin`、`pubtime_end`、`discovery_lane` 与 `source_keyword_id`。时间筛选为 Unix 秒；Source API 记录本身仍用毫秒。
 
 扩展回传的是尝试 ID；业务任务 ID 和 v1 租约令牌不出现在旧任务响应中。默认租期 300 秒，覆盖扩展 90 秒的执行预算。Bilibili 浏览器登录状态由扩展从当前 B 站 `/x/web-interface/nav` 响应读取；每次账号或登录状态变化后递增持久化的 `sessionEpoch`，先 `POST /api/bilibili/session` 记录 MID（退出时为 `0`），再执行 B 站任务或上报事件。任务、事件和 Cookie 请求都携带 `X-Bili-Account-MID`、`X-Bili-Session-Epoch`。Go 端只接受与配对账号 MID 一致的当前 epoch；旧 epoch、退出状态和其他 MID 会被拒绝。事件体中的 MID 不作为身份依据。
@@ -28,7 +28,7 @@
 
 ## Cookie 只经用户同意的本机交接
 
-默认接入不读取或传递浏览器 Cookie。正常登录、播放、账号操作和凭据持久化仍由 BiliSail 负责；扩展通过自身浏览器 Cookie 登录态核验身份，Go 仅接受账号 MID、候选、事件和任务结果，不调用 B 站 API。仅产品明确实现并由用户主动批准浏览器导入时，才可使用下列一次性交接。未配置 `CookieHandoff` 时交接路由返回 `503`。
+BiliSail 负责登录、播放、账号操作和凭据持久化。扩展通过浏览器已有会话核验身份，向 Go 提交账号 MID、候选、事件和任务结果。当前 App 运行方式的 Cookie 探测和接收返回 `503 credential_handoff_unavailable`。
 
 若产品启用浏览器导入，组合层在用户确认后为绑定账号打开一次性接收窗口，将唤醒通道注入 `Options.CookieRequests`。后台 WebSocket 收到用户批准信号后发出 `{type:"bilibili_cookie_sync_requested",request_id,expires_at_ms}`。扩展必须先用同一配对 Bearer、MID、epoch、Origin 与服务端点请求 `GET /api/bilibili/cookie`；只有收到 `204` 后才读取 B 站登录 Cookie。接着 `POST /api/bilibili/cookie`，通过 `X-Bili-Cookie-Request-ID` 回传相同 ID。服务端把请求 ID 绑定到配对会话、主机/协议、账号、MID 和 epoch；上传前校验并一次性消费批准窗口，重复或过期 ID、账号切换、配对会话或端点不一致都拒绝。仅发送 Bilibili API 所需的 Cookie 名称，不读取或发送其他平台的 Cookie。
 
@@ -42,4 +42,4 @@
 
 [行为映射](../../lib/bilisail_source/source_event.dart)只收已有推荐卡曝光/点击、明确提交的搜索、已确认的播放进度，以及成功的用户互动；`eventType` 使用已注册的 `interaction`，`metadata.action` 依次使用 `exposure`、`click`、`search`、`watch_progress`／`watch_complete`、`like`／`favorite`／`coin`／`follow`／`comment`／`share`。互动必须等 BiliSail 原操作确认成功后才记，不在同步失败时重放原 B 站操作。事件批次使用 `POST /api/v1/sources/bilibili/accounts/{account}/events:batch`，负载为 `{idempotencyKey,items:[{platformEventId,candidateId,eventType:"interaction",occurredAtMs,metadata:{platformItemId,action,...}}]}`。`platformEventId` 与批次 `idempotencyKey` 必须随重试复用；相同 ID + 相同正文返回重复回执，ID 或批次 key 内容变化会冲突。`candidateId` 留空，或使用已为同账号写入的 `bilibili:<platformItemId>`；未登记候选会拒绝事件。生成及上报不得改变 BiliSail 播放、反馈或登录操作的状态，也不含 Cookie、访问 token 或任意 DOM 摘要。
 
-当前提交提供上述独立接入点。服务启动、Flutter 注入和浏览器真机配对/登录由联合候选验收；此处没有改变主服务启动或应用入口。
+应用内「连接扩展」生成一次显示的设备密钥，安全存储保存摘要与账号绑定。App 子进程生成新的 `BILISAIL_EXTENSION_SESSION_EPOCH`，并保持扩展鉴权暂停，直到 Flutter 核验 B 站 MID、登记账号并通过标准输入发送 `BILISAIL_ACTIVATE_EXTENSION`。本次启动的端口显示在「哔帆推荐」页。换号会关闭旧的扩展服务，重启后的新会话只接受本次启动签发的 Bearer。

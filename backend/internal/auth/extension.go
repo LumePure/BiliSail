@@ -12,12 +12,16 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 type ExtensionConfig struct {
 	// Record is the upstream key ID and SHA-256 digest, without the device secret.
 	Record, Origin, PrincipalID, SourceID, AccountID string
+	// SessionEpoch is an ephemeral app-process value; when set, restart invalidates old extension tokens.
+	SessionEpoch      string
+	RequireActivation bool
 }
 
 type ExtensionSession struct {
@@ -32,6 +36,7 @@ type Extension struct {
 	mu         sync.Mutex
 	failures   int
 	resetAt    time.Time
+	active     atomic.Bool
 }
 
 var extensionOrigin = regexp.MustCompile("^(chrome-extension://[a-p]{32}|moz-extension://[a-f0-9-]{36})$")
@@ -50,10 +55,22 @@ func NewExtension(config ExtensionConfig, apiToken string, now func() time.Time)
 		now = time.Now
 	}
 	mac := hmac.New(sha256.New, []byte(apiToken))
-	for _, field := range []string{"extension-session-v1", config.Record, config.Origin, config.PrincipalID, config.SourceID, config.AccountID} {
+	fields := []string{"extension-session-v1", config.Record, config.Origin, config.PrincipalID, config.SourceID, config.AccountID}
+	if config.SessionEpoch != "" {
+		fields = append(fields, config.SessionEpoch)
+	}
+	for _, field := range fields {
 		mac.Write([]byte(strconv.Itoa(len(field)) + ":" + field))
 	}
-	return &Extension{config: config, signingKey: mac.Sum(nil), now: now}, nil
+	extension := &Extension{config: config, signingKey: mac.Sum(nil), now: now}
+	extension.active.Store(!config.RequireActivation)
+	return extension, nil
+}
+
+func (e *Extension) Activate() {
+	if e != nil {
+		e.active.Store(true)
+	}
 }
 
 func (e *Extension) Register(mux *http.ServeMux) {
@@ -93,7 +110,7 @@ func (e *Extension) WithCORS(next http.Handler) http.Handler {
 }
 
 func (e *Extension) exchange(w http.ResponseWriter, r *http.Request) {
-	if e == nil {
+	if e == nil || !e.active.Load() {
 		extensionJSON(w, 403, map[string]string{"error": "extension_access_disabled"})
 		return
 	}
@@ -146,7 +163,7 @@ func (e *Extension) AuthorizeWebSocket(r *http.Request) (ExtensionSession, error
 
 func (e *Extension) authorize(r *http.Request, websocket bool) (ExtensionSession, error) {
 	denied := errors.New("extension session is invalid")
-	if e == nil {
+	if e == nil || !e.active.Load() {
 		return ExtensionSession{}, denied
 	}
 	origin := r.Header.Get("Origin")

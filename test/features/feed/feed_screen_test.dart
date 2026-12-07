@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import '../../support/material_tooltip_finder.dart';
 
 import 'package:bilisail/domain/app_failure.dart';
@@ -10,6 +12,9 @@ import 'package:bilisail/features/feed/domain/home_repository.dart';
 import 'package:bilisail/features/feed/domain/feed_repository.dart';
 import 'package:bilisail/features/feed/domain/home_channel.dart';
 import 'package:bilisail/features/feed/presentation/feed_screen.dart';
+import 'package:bilisail/core/platform/go_backend_process.dart';
+import 'package:bilisail/core/storage/credential_store.dart';
+import 'package:bilisail/features/bili_recommendation/application/bili_recommendation_controller.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -19,6 +24,49 @@ import 'package:bilisail/shared/ui/bili_badges.dart';
 import 'package:bilisail/features/feed/presentation/home_feed_cards.dart';
 
 void main() {
+  testWidgets(
+    'BiliSail recommendations are a separate home section and keep official recommendations selected by default',
+    (tester) async {
+      final backend = await GoBackendProcess.start(
+        executablePath: '',
+        credentials: _UnusedCredentials(),
+        databaseDirectory: Directory('unused'),
+      );
+      addTearDown(backend.close);
+      final repository = _FeedRepository();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            feedRepositoryProvider.overrideWithValue(repository),
+            homeRepositoryProvider.overrideWithValue(_HomeRepository()),
+            goBackendProcessProvider.overrideWithValue(backend),
+            verifiedBiliMidProvider.overrideWithValue(null),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(body: FeedScreen(isSignedIn: false)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('home-section-official')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('home-section-bilisail')),
+        findsOneWidget,
+      );
+      expect(repository.calls, ['recommended:1']);
+
+      await tester.tap(find.byKey(const ValueKey('home-section-bilisail')));
+      await tester.pumpAndSettle();
+      expect(find.text('先登录 BiliSail'), findsOneWidget);
+      expect(repository.calls, ['recommended:1']);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'touch channel round-trip keeps cached lists and scroll position',
     (tester) async {
@@ -473,6 +521,17 @@ void main() {
     );
     expect(repository.calls, ['recommended:1', 'popular:1']);
   });
+}
+
+final class _UnusedCredentials implements CredentialStore {
+  @override
+  Future<String?> read() async => null;
+
+  @override
+  Future<void> write(String value) async {}
+
+  @override
+  Future<void> delete() async {}
 }
 
 Widget _app(

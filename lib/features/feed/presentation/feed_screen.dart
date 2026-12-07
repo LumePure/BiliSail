@@ -26,6 +26,7 @@ import 'home_channel_swipe.dart';
 import 'popular_feed.dart';
 import 'feed_video_grid.dart';
 import 'dynamic_author_filter.dart';
+import '../../bili_recommendation/presentation/bili_recommendation_panel.dart';
 
 typedef _FeedContent = ({
   HomeChannel channel,
@@ -209,6 +210,7 @@ final class _HomeChannelPage extends ConsumerStatefulWidget {
 final class _HomeChannelPageState extends ConsumerState<_HomeChannelPage> {
   final Map<HomeChannel, String> _sections = {};
   final Set<(HomeChannel, String)> _visitedSections = {};
+  bool _showBiliSailRecommendation = false;
   (List<VideoSummary>, HomeChannel, int?)? _gridVersion;
   Widget? _grid;
 
@@ -499,6 +501,8 @@ final class _HomeChannelPageState extends ConsumerState<_HomeChannelPage> {
       });
     }
     final entries = <(String, String)>[
+      if (channel == HomeChannel.recommended) ('official', '推荐'),
+      if (channel == HomeChannel.recommended) ('bilisail', '哔帆推荐'),
       if (channel == HomeChannel.ranking) ('0', '全站'),
       if (categories != null)
         for (final category in categories.asData?.value ?? const [])
@@ -508,11 +512,19 @@ final class _HomeChannelPageState extends ConsumerState<_HomeChannelPage> {
     ];
     final sectionTabs = ContentSectionTabs<String>(
       entries: entries,
-      value: categories != null ? feed.categoryId : section,
+      value: channel == HomeChannel.recommended
+          ? _showBiliSailRecommendation
+                ? 'bilisail'
+                : 'official'
+          : categories != null
+          ? feed.categoryId
+          : section,
       scrollKey: ValueKey('home-section-strip-${channel.name}'),
       itemKey: (id) => ValueKey('home-section-$id'),
       onSelected: (id) {
-        if (categories != null) {
+        if (channel == HomeChannel.recommended) {
+          setState(() => _showBiliSailRecommendation = id == 'bilisail');
+        } else if (categories != null) {
           controller.selectCategory(id);
         } else {
           setState(() => _sections[channel] = id);
@@ -546,55 +558,64 @@ final class _HomeChannelPageState extends ConsumerState<_HomeChannelPage> {
               child: _content(
                 channel: channel,
                 section: section,
-                videoFeed: PagedScrollViewport(
-                  key: ValueKey(('video-feed', channel)),
-                  active: widget.active && channel.hasVideoFeed,
-                  canLoadMore:
-                      widget.active &&
-                      feed.selected &&
-                      feed.hasMore &&
-                      !feed.loadingMore &&
-                      feed.items.asData != null &&
-                      feed.pageError == null,
-                  contentVersion: feed,
-                  onLoadMore: () async {
-                    // Channel selection is deferred; never paginate the old
-                    // controller query from the restored channel's layout.
-                    final current = ref.read(feedControllerProvider);
-                    if (current.channel == channel &&
-                        current.pageError == null) {
-                      await controller.loadMore();
-                    }
-                  },
-                  onRefresh: _refreshFeed,
-                  refreshTooltip: '刷新视频',
-                  builder: (scrollController) => AppRefreshIndicator(
-                    onRefresh: _refreshFeed,
-                    child: CustomScrollView(
-                      key: PageStorageKey('feed-${channel.name}'),
-                      controller: scrollController,
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      slivers: [
-                        if (categories?.hasError == true)
-                          SliverToBoxAdapter(
-                            child: StateView.error(
-                              message: '分区列表加载失败',
-                              onAction: () {
-                                if (channel == HomeChannel.ranking) {
-                                  ref.invalidate(rankingCategoriesProvider);
-                                } else {
-                                  ref.invalidate(feedCategoriesProvider);
-                                }
-                              },
-                            ),
+                videoFeed:
+                    channel == HomeChannel.recommended &&
+                        _showBiliSailRecommendation
+                    ? BiliRecommendationPanel(
+                        isSignedIn: widget.isSignedIn,
+                        onLogin: widget.onLogin,
+                      )
+                    : PagedScrollViewport(
+                        key: ValueKey(('video-feed', channel)),
+                        active: widget.active && channel.hasVideoFeed,
+                        canLoadMore:
+                            widget.active &&
+                            feed.selected &&
+                            feed.hasMore &&
+                            !feed.loadingMore &&
+                            feed.items.asData != null &&
+                            feed.pageError == null,
+                        contentVersion: feed,
+                        onLoadMore: () async {
+                          // Channel selection is deferred; never paginate the old
+                          // controller query from the restored channel's layout.
+                          final current = ref.read(feedControllerProvider);
+                          if (current.channel == channel &&
+                              current.pageError == null) {
+                            await controller.loadMore();
+                          }
+                        },
+                        onRefresh: _refreshFeed,
+                        refreshTooltip: '刷新视频',
+                        builder: (scrollController) => AppRefreshIndicator(
+                          onRefresh: _refreshFeed,
+                          child: CustomScrollView(
+                            key: PageStorageKey('feed-${channel.name}'),
+                            controller: scrollController,
+                            physics: const AlwaysScrollableScrollPhysics(),
+                            slivers: [
+                              if (categories?.hasError == true)
+                                SliverToBoxAdapter(
+                                  child: StateView.error(
+                                    message: '分区列表加载失败',
+                                    onAction: () {
+                                      if (channel == HomeChannel.ranking) {
+                                        ref.invalidate(
+                                          rankingCategoriesProvider,
+                                        );
+                                      } else {
+                                        ref.invalidate(feedCategoriesProvider);
+                                      }
+                                    },
+                                  ),
+                                ),
+                              SliverCardGridPadding(
+                                sliver: _videoItemsSliver(feed, channel),
+                              ),
+                            ],
                           ),
-                        SliverCardGridPadding(
-                          sliver: _videoItemsSliver(feed, channel),
                         ),
-                      ],
-                    ),
-                  ),
-                ),
+                      ),
               ),
             ),
           ],

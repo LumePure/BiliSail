@@ -1,0 +1,753 @@
+import 'dart:async';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../../bilisail_source/data_adapter.dart';
+import '../../../core/network/go_backend_api_client.dart';
+import '../../../core/platform/go_backend_process.dart';
+import '../../../domain/app_failure.dart';
+import '../../../domain/request_cancellation.dart';
+import '../../../domain/video.dart';
+import '../domain/bili_recommendation.dart';
+import '../data/bili_extension_pairing_store.dart';
+
+abstract interface class BiliRecommendationSessionPort {
+  String get accountScope;
+  int get sessionEpoch;
+  Stream<void> get changes;
+}
+
+typedef BiliSailDataAdapterFactory = BiliSailDataAdapter Function(
+  BiliSailAccount account,
+);
+
+final goBackendProcessProvider = Provider<GoBackendProcess>(
+  (ref) =>
+      throw StateError('GoBackendProcess was not installed at the app root.'),
+);
+
+final goBackendProcessStatusProvider = StreamProvider<GoBackendProcessStatus>((
+  ref,
+) async* {
+  final process = ref.watch(goBackendProcessProvider);
+  yield process.status;
+  yield* process.changes;
+});
+
+final verifiedBiliMidProvider = Provider<String?>((ref) => null);
+
+final biliRecommendationRepositoryProvider =
+    Provider<BiliRecommendationRepository>(
+      (ref) => throw StateError(
+        'BiliRecommendationRepository was not installed at the app root.',
+      ),
+    );
+
+final biliRecommendationSessionProvider =
+    Provider<BiliRecommendationSessionPort>(
+      (ref) => throw StateError(
+        'BiliRecommendationSessionPort was not installed at the app root.',
+      ),
+    );
+
+final biliSailDataAdapterFactoryProvider = Provider<BiliSailDataAdapterFactory>(
+  (ref) => throw StateError(
+    'BiliSailDataAdapterFactory was not installed at the app root.',
+  ),
+);
+
+final biliExtensionPairingStoreProvider = Provider<BiliExtensionPairingStore>(
+  (ref) => throw StateError(
+    'BiliExtensionPairingStore was not installed at the app root.',
+  ),
+);
+
+final class BiliRecommendationState {
+  const BiliRecommendationState({
+    this.accountId,
+    this.page,
+    this.profile,
+    this.loadingRun = false,
+    this.loadingMore = false,
+    this.loadingProfile = false,
+    this.syncingSources = false,
+    this.sourceSyncProgress,
+    this.submittingRanks = const {},
+    this.reportedRanks = const {},
+    this.errorMessage,
+    this.profileErrorMessage,
+    this.emptyMessage,
+  });
+
+  final String? accountId;
+  final BiliRecommendationPage? page;
+  final BiliRecommendationProfile? profile;
+  final bool loadingRun;
+  final bool loadingMore;
+  final bool loadingProfile;
+  final bool syncingSources;
+  final String? sourceSyncProgress;
+  final Set<int> submittingRanks;
+  final Set<int> reportedRanks;
+  final String? errorMessage;
+  final String? profileErrorMessage;
+  final String? emptyMessage;
+
+  BiliRecommendationState copyWith({
+    String? accountId,
+    bool clearAccount = false,
+    BiliRecommendationPage? page,
+    bool clearPage = false,
+    BiliRecommendationProfile? profile,
+    bool clearProfile = false,
+    bool? loadingRun,
+    bool? loadingMore,
+    bool? loadingProfile,
+    bool? syncingSources,
+    String? sourceSyncProgress,
+    bool clearSourceSyncProgress = false,
+    Set<int>? submittingRanks,
+    Set<int>? reportedRanks,
+    String? errorMessage,
+    bool clearError = false,
+    String? profileErrorMessage,
+    bool clearProfileError = false,
+    String? emptyMessage,
+    bool clearEmptyMessage = false,
+  }) => BiliRecommendationState(
+    accountId: clearAccount ? null : accountId ?? this.accountId,
+    page: clearPage ? null : page ?? this.page,
+    profile: clearProfile ? null : profile ?? this.profile,
+    loadingRun: loadingRun ?? this.loadingRun,
+    loadingMore: loadingMore ?? this.loadingMore,
+    loadingProfile: loadingProfile ?? this.loadingProfile,
+    syncingSources: syncingSources ?? this.syncingSources,
+    sourceSyncProgress: clearSourceSyncProgress
+        ? null
+        : sourceSyncProgress ?? this.sourceSyncProgress,
+    submittingRanks: submittingRanks ?? this.submittingRanks,
+    reportedRanks: reportedRanks ?? this.reportedRanks,
+    errorMessage: clearError ? null : errorMessage ?? this.errorMessage,
+    profileErrorMessage: clearProfileError
+        ? null
+        : profileErrorMessage ?? this.profileErrorMessage,
+    emptyMessage: clearEmptyMessage ? null : emptyMessage ?? this.emptyMessage,
+  );
+}
+
+final biliRecommendationControllerProvider =
+    NotifierProvider<BiliRecommendationController, BiliRecommendationState>(
+      BiliRecommendationController.new,
+    );
+
+final class BiliRecommendationController
+    extends Notifier<BiliRecommendationState> {
+  final Set<RequestCancellation> _activeRequests = {};
+  final Set<String> _impressionsInFlight = {};
+  RequestCancellation? _sourceSyncCancellation;
+  int _sourceEventSequence = 0;
+
+  @override
+  BiliRecommendationState build() {
+    ref.onDispose(() {
+      for (final cancellation in _activeRequests) {
+        cancellation.cancel();
+      }
+      _activeRequests.clear();
+    });
+    return const BiliRecommendationState();
+  }
+
+  Future<void> createRun() async {
+    if (state.loadingRun) return;
+    final account = _currentAccount();
+    if (account == null) {
+      state = state.copyWith(errorMessage: '请先登录 BiliSail');
+      return;
+    }
+    state = _accountState(account)
+        .copyWith(loadingRun: true, clearError: true, clearEmptyMessage: true);
+    try {
+      final page = await _withCurrentAccount(account, (cancellation) async {
+        final adapter = ref.read(biliSailDataAdapterFactoryProvider)(account);
+        final sourcePage = await adapter.home(cancellation: cancellation);
+        if (sourcePage.items.isEmpty) return null;
+        return ref
+            .read(biliRecommendationRepositoryProvider)
+            .createRun(
+              account: account,
+              candidates: sourcePage.items,
+              cancellation: cancellation,
+            );
+      });
+      state = _accountState(account).copyWith(
+        page: page,
+        clearPage: page == null,
+        loadingRun: false,
+        reportedRanks: const {},
+        clearError: true,
+        emptyMessage: page == null ? '当前账号没有可用于本机排序的视频候选。' : null,
+        clearEmptyMessage: page != null,
+      );
+    } on _AccountOperationCancelled {
+      _clearCancelledAccount(account);
+    } on Object catch (error) {
+      if (_isCurrent(account)) {
+        state = _accountState(account)
+            .copyWith(loadingRun: false, errorMessage: _message(error));
+      }
+    }
+  }
+
+  void cancelSourceSync() => _sourceSyncCancellation?.cancel();
+
+  Future<void> syncSourceInputs() async {
+    if (state.syncingSources) return;
+    final account = _currentAccount();
+    if (account == null) {
+      state = state.copyWith(errorMessage: '请先登录 BiliSail');
+      return;
+    }
+    state = _accountState(account).copyWith(
+      syncingSources: true,
+      sourceSyncProgress: '准备读取历史、收藏和关注',
+      clearError: true,
+    );
+    try {
+      final result = await _withCurrentAccount(account, (cancellation) async {
+        _sourceSyncCancellation = cancellation;
+        final adapter = ref.read(biliSailDataAdapterFactoryProvider)(account);
+        final repository = ref.read(biliRecommendationRepositoryProvider);
+        await repository.ensureAccount(
+          account: account,
+          cancellation: cancellation,
+        );
+
+        state = state.copyWith(sourceSyncProgress: '读取最近观看记录');
+        final history = await adapter.history(cancellation: cancellation);
+        await repository.ingestCandidates(
+          account: account,
+          candidates: history.items,
+          cancellation: cancellation,
+        );
+        final events = [
+          for (final candidate in history.items) ?_historyWatchEvent(candidate),
+        ];
+        await repository.recordSourceEvents(
+          account: account,
+          events: events,
+          cancellation: cancellation,
+        );
+
+        state = state.copyWith(sourceSyncProgress: '读取收藏条目');
+        final favorites = await adapter.favorites(cancellation: cancellation);
+        await repository.ingestCandidates(
+          account: account,
+          candidates: favorites.items,
+          cancellation: cancellation,
+        );
+
+        state = state.copyWith(sourceSyncProgress: '读取已关注 UP 主');
+        final following = await adapter.following(cancellation: cancellation);
+        await repository.ingestCandidates(
+          account: account,
+          candidates: following.items,
+          cancellation: cancellation,
+        );
+        final profile = await repository.loadProfile(
+          account: account,
+          cancellation: cancellation,
+        );
+        return (
+          history.items.length,
+          favorites.items.length,
+          following.items.length,
+          profile,
+        );
+      });
+      if (_isCurrent(account)) {
+        state = state.copyWith(
+          profile: result.$4,
+          syncingSources: false,
+          sourceSyncProgress:
+              '已同步：历史 ${result.$1} 条、收藏 ${result.$2} 条、关注 ${result.$3} 条',
+          clearError: true,
+        );
+      }
+    } on _AccountOperationCancelled {
+      if (_isCurrent(account)) {
+        state = state.copyWith(
+          syncingSources: false,
+          sourceSyncProgress: '已取消同步',
+        );
+      }
+    } on Object catch (error) {
+      if (_isCurrent(account)) {
+        state = state.copyWith(
+          syncingSources: false,
+          errorMessage: _message(error),
+        );
+      }
+    } finally {
+      _sourceSyncCancellation = null;
+    }
+  }
+
+  BiliSailBehaviorEvent? _historyWatchEvent(BiliSailSourceCandidate candidate) {
+    final metadata = candidate.metadata;
+    final watchedAtMs = metadata['watchedAtMs'];
+    final positionMs = metadata['positionMs'];
+    final durationMs = metadata['durationMs'];
+    if (watchedAtMs is! int ||
+        watchedAtMs <= 0 ||
+        positionMs is! int ||
+        positionMs < 30000 ||
+        durationMs is! int ||
+        durationMs <= 0) {
+      return null;
+    }
+    return BiliSailBehaviorEvent(
+      platformEventId: 'history-${candidate.platformItemId}-$watchedAtMs',
+      platformItemId: candidate.platformItemId,
+      occurredAtMs: watchedAtMs,
+      metadata: {
+        'action': 'watch',
+        'platformItemId': candidate.platformItemId,
+        'watchSeconds': positionMs / 1000,
+        'videoDurationSeconds': durationMs / 1000,
+      },
+    );
+  }
+
+  Future<bool> recordUserInteractions({
+    required VideoId videoId,
+    required List<({String action, String? retractedAction})> actions,
+  }) async {
+    if (!videoId.isValid || actions.isEmpty) return false;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final events = [
+      for (final item in actions)
+        BiliSailBehaviorEvent(
+          platformEventId: _nextSourceEventId(now),
+          platformItemId: videoId.value,
+          occurredAtMs: now,
+          candidateRegistered: false,
+          metadata: {
+            'action': item.action,
+            'platformItemId': videoId.value,
+            if (item.action == 'feedback') 'feedbackType': 'retraction',
+            if (item.retractedAction != null)
+              'retractedAction': item.retractedAction,
+          },
+        ),
+    ];
+    return _recordSourceEvents(events);
+  }
+
+  Future<bool> recordSearchQuery(String query) async {
+    final normalized = query.trim();
+    if (normalized.isEmpty || normalized.length > 512) return false;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return _recordSourceEvents([
+      BiliSailBehaviorEvent(
+        platformEventId: _nextSourceEventId(now),
+        platformItemId: '',
+        occurredAtMs: now,
+        candidateRegistered: false,
+        metadata: {
+          'action': 'search',
+          'query': normalized,
+          'topics': [normalized],
+        },
+      ),
+    ]);
+  }
+
+  String _nextSourceEventId(int timestamp) =>
+      'app-${ref.read(biliRecommendationSessionProvider).sessionEpoch}-$timestamp-${++_sourceEventSequence}';
+
+  Future<bool> _recordSourceEvents(List<BiliSailBehaviorEvent> events) async {
+    final account = _currentAccount();
+    if (account == null) return false;
+    try {
+      await _withCurrentAccount(account, (cancellation) async {
+        final repository = ref.read(biliRecommendationRepositoryProvider);
+        await repository.ensureAccount(
+          account: account,
+          cancellation: cancellation,
+        );
+        await repository.recordSourceEvents(
+          account: account,
+          events: events,
+          cancellation: cancellation,
+        );
+      });
+      return true;
+    } on _AccountOperationCancelled {
+      return false;
+    } on Object {
+      return false;
+    }
+  }
+
+  Future<void> recordImpression(int rank) async {
+    final account = _currentAccount();
+    final page = state.page;
+    if (rank < 1 ||
+        account == null ||
+        page == null ||
+        state.accountId != account.accountId ||
+        state.reportedRanks.contains(rank)) {
+      return;
+    }
+    final key = '${account.accountId}:${page.runId}:$rank';
+    if (!_impressionsInFlight.add(key)) return;
+    try {
+      await _withCurrentAccount(
+        account,
+        (cancellation) => ref
+            .read(biliRecommendationRepositoryProvider)
+            .recordImpressions(
+              account: account,
+              runId: page.runId,
+              ranks: [rank],
+              cancellation: cancellation,
+            ),
+      );
+      if (_isCurrent(account) && state.page?.runId == page.runId) {
+        state = state.copyWith(reportedRanks: {...state.reportedRanks, rank});
+      }
+    } on _AccountOperationCancelled {
+      _clearCancelledAccount(account);
+    } on Object catch (error) {
+      if (_isCurrent(account) && state.page?.runId == page.runId) {
+        state = state.copyWith(errorMessage: _message(error));
+      }
+    } finally {
+      _impressionsInFlight.remove(key);
+    }
+  }
+
+  Future<void> loadProfile({bool refresh = false}) async {
+    if (state.loadingProfile) return;
+    final account = _currentAccount();
+    if (account == null) {
+      state = state.copyWith(profileErrorMessage: '请先登录 BiliSail');
+      return;
+    }
+    if (!refresh &&
+        state.accountId == account.accountId &&
+        state.profile != null) {
+      return;
+    }
+    state = _accountState(account)
+        .copyWith(loadingProfile: true, clearProfileError: true);
+    try {
+      final profile = await _withCurrentAccount(account, (cancellation) async {
+        final repository = ref.read(biliRecommendationRepositoryProvider);
+        await repository.ensureAccount(
+          account: account,
+          cancellation: cancellation,
+        );
+        return repository.loadProfile(
+          account: account,
+          cancellation: cancellation,
+        );
+      });
+      state = _accountState(account).copyWith(
+        profile: profile,
+        loadingProfile: false,
+        clearProfileError: true,
+      );
+    } on _AccountOperationCancelled {
+      _clearCancelledAccount(account);
+    } on Object catch (error) {
+      if (_isCurrent(account)) {
+        state = _accountState(
+          account,
+        ).copyWith(loadingProfile: false, profileErrorMessage: _message(error));
+      }
+    }
+  }
+
+  Future<void> loadMore() async {
+    if (state.loadingMore) return;
+    final account = _currentAccount();
+    final currentPage = state.page;
+    final cursor = currentPage?.nextCursor;
+    if (account == null ||
+        currentPage == null ||
+        cursor == null ||
+        state.accountId != account.accountId) {
+      return;
+    }
+    state = state.copyWith(loadingMore: true, clearError: true);
+    try {
+      final nextPage = await _withCurrentAccount(
+        account,
+        (cancellation) => ref
+            .read(biliRecommendationRepositoryProvider)
+            .loadMore(
+              account: account,
+              runId: currentPage.runId,
+              cursor: cursor,
+              cancellation: cancellation,
+            ),
+      );
+      if (_isCurrent(account) && state.page?.runId == currentPage.runId) {
+        state = state.copyWith(
+          page: BiliRecommendationPage(
+            runId: currentPage.runId,
+            items: [...currentPage.items, ...nextPage.items],
+            nextCursor: nextPage.nextCursor,
+          ),
+          loadingMore: false,
+          clearError: true,
+        );
+      }
+    } on _AccountOperationCancelled {
+      _clearCancelledAccount(account);
+    } on Object catch (error) {
+      if (_isCurrent(account)) {
+        state = state.copyWith(
+          loadingMore: false,
+          errorMessage: _message(error),
+        );
+      }
+    }
+  }
+
+  Future<void> submitFeedback(int rank, String kind) async {
+    if (rank < 1 || !const {'like', 'dislike', 'click'}.contains(kind)) return;
+    if (state.submittingRanks.contains(rank)) return;
+    final account = _currentAccount();
+    final page = state.page;
+    if (account == null ||
+        page == null ||
+        state.accountId != account.accountId) {
+      return;
+    }
+    state = state.copyWith(
+      submittingRanks: {...state.submittingRanks, rank},
+      clearError: true,
+    );
+    try {
+      final updatedProfile = await _withCurrentAccount(account, (
+        cancellation,
+      ) async {
+        final repository = ref.read(biliRecommendationRepositoryProvider);
+        await repository.submitFeedback(
+          account: account,
+          runId: page.runId,
+          rank: rank,
+          kind: kind,
+          cancellation: cancellation,
+        );
+        return repository.loadProfile(
+          account: account,
+          cancellation: cancellation,
+        );
+      });
+      if (_isCurrent(account) && state.page?.runId == page.runId) {
+        final updated = [
+          for (final item in page.items)
+            if (item.rank == rank) item.withFeedback(kind) else item,
+        ];
+        state = state.copyWith(
+          page: BiliRecommendationPage(
+            runId: page.runId,
+            items: updated,
+            nextCursor: page.nextCursor,
+          ),
+          profile: updatedProfile,
+          clearError: true,
+        );
+      }
+    } on _AccountOperationCancelled {
+      _clearCancelledAccount(account);
+    } on Object catch (error) {
+      if (_isCurrent(account)) {
+        state = state.copyWith(errorMessage: _message(error));
+      }
+    } finally {
+      if (_isCurrent(account)) {
+        state = state.copyWith(
+          submittingRanks: {...state.submittingRanks}..remove(rank),
+        );
+      }
+    }
+  }
+
+  Future<void> correctTopic(String topic, String polarity) async {
+    final normalizedTopic = topic.trim();
+    if (normalizedTopic.isEmpty || normalizedTopic.length > 160) {
+      state = state.copyWith(profileErrorMessage: '请输入不超过 160 个字符的主题');
+      return;
+    }
+    if (!const {'prefer', 'avoid', 'neutral', ''}.contains(polarity)) return;
+    final account = _currentAccount();
+    if (account == null) {
+      state = state.copyWith(profileErrorMessage: '请先登录 BiliSail');
+      return;
+    }
+    state = _accountState(account)
+        .copyWith(loadingProfile: true, clearProfileError: true);
+    try {
+      final profile = await _withCurrentAccount(account, (cancellation) async {
+        final repository = ref.read(biliRecommendationRepositoryProvider);
+        await repository.ensureAccount(
+          account: account,
+          cancellation: cancellation,
+        );
+        return repository.correctTopic(
+          account: account,
+          topic: normalizedTopic,
+          polarity: polarity,
+          cancellation: cancellation,
+        );
+      });
+      state = _accountState(account).copyWith(
+        profile: profile,
+        loadingProfile: false,
+        clearProfileError: true,
+      );
+    } on _AccountOperationCancelled {
+      _clearCancelledAccount(account);
+    } on Object catch (error) {
+      if (_isCurrent(account)) {
+        state = _accountState(
+          account,
+        ).copyWith(loadingProfile: false, profileErrorMessage: _message(error));
+      }
+    }
+  }
+
+  Future<void> rebuildProfile() => _updateProfile(
+    (repository, account, cancellation) =>
+        repository.rebuildProfile(account: account, cancellation: cancellation),
+  );
+
+  Future<void> generateProbes() => _updateProfile(
+    (repository, account, cancellation) =>
+        repository.generateProbes(account: account, cancellation: cancellation),
+  );
+
+  Future<void> actOnProbe(String probeId, String action) => _updateProfile(
+    (repository, account, cancellation) => repository.actOnProbe(
+      account: account,
+      probeId: probeId,
+      action: action,
+      cancellation: cancellation,
+    ),
+  );
+
+  Future<void> _updateProfile(
+    Future<BiliRecommendationProfile> Function(
+      BiliRecommendationRepository repository,
+      BiliSailAccount account,
+      RequestCancellation cancellation,
+    )
+    action,
+  ) async {
+    if (state.loadingProfile) return;
+    final account = _currentAccount();
+    if (account == null) {
+      state = state.copyWith(profileErrorMessage: '请先登录 BiliSail');
+      return;
+    }
+    state = _accountState(account)
+        .copyWith(loadingProfile: true, clearProfileError: true);
+    try {
+      final profile = await _withCurrentAccount(account, (cancellation) {
+        final repository = ref.read(biliRecommendationRepositoryProvider);
+        return repository
+            .ensureAccount(account: account, cancellation: cancellation)
+            .then((_) => action(repository, account, cancellation));
+      });
+      state = _accountState(account).copyWith(
+        profile: profile,
+        loadingProfile: false,
+        clearProfileError: true,
+      );
+    } on _AccountOperationCancelled {
+      _clearCancelledAccount(account);
+    } on Object catch (error) {
+      if (_isCurrent(account)) {
+        state = _accountState(
+          account,
+        ).copyWith(loadingProfile: false, profileErrorMessage: _message(error));
+      }
+    }
+  }
+
+  BiliSailAccount? _currentAccount() {
+    final mid = ref.read(verifiedBiliMidProvider);
+    if (mid == null) return null;
+    return BiliSailAccount.fromVerifiedMid(mid);
+  }
+
+  BiliRecommendationState _accountState(BiliSailAccount account) {
+    if (state.accountId == account.accountId) return state;
+    for (final cancellation in _activeRequests.toList()) {
+      cancellation.cancel();
+    }
+    return BiliRecommendationState(accountId: account.accountId);
+  }
+
+  bool _isCurrent(BiliSailAccount account) {
+    final session = ref.read(biliRecommendationSessionProvider);
+    return ref.read(verifiedBiliMidProvider) == account.platformAccountId &&
+        session.accountScope == account.scope;
+  }
+
+  void _clearCancelledAccount(BiliSailAccount account) {
+    if (state.accountId == account.accountId) {
+      state = const BiliRecommendationState();
+    }
+  }
+
+  Future<T> _withCurrentAccount<T>(
+    BiliSailAccount account,
+    Future<T> Function(RequestCancellation cancellation) action,
+  ) async {
+    final session = ref.read(biliRecommendationSessionProvider);
+    if (session.accountScope != account.scope) {
+      throw const _AccountOperationCancelled();
+    }
+    final epoch = session.sessionEpoch;
+    final cancellation = RequestCancellation();
+    _activeRequests.add(cancellation);
+    final subscription = session.changes.listen((_) {
+      if (session.accountScope != account.scope ||
+          session.sessionEpoch != epoch) {
+        cancellation.cancel();
+      }
+    });
+    try {
+      final result = await action(cancellation);
+      if (cancellation.isCancelled ||
+          session.accountScope != account.scope ||
+          session.sessionEpoch != epoch) {
+        throw const _AccountOperationCancelled();
+      }
+      return result;
+    } on GoBackendCancelled {
+      throw const _AccountOperationCancelled();
+    } finally {
+      _activeRequests.remove(cancellation);
+      await subscription.cancel();
+      cancellation.cancel();
+    }
+  }
+
+  static String _message(Object error) {
+    if (error is GoBackendApiException) return error.message;
+    if (error is BiliSailSourceFailure) return error.message;
+    if (error is AppFailure) return error.message;
+    return '本机推荐暂时不可用，请稍后重试';
+  }
+}
+
+final class _AccountOperationCancelled implements Exception {
+  const _AccountOperationCancelled();
+}

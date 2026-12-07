@@ -1,5 +1,13 @@
 # App 推荐接入设计
 
+## 2026-12-04：本机 Go 推荐与画像
+
+首页现有「推荐」频道增加「哔帆推荐」入口，不改变官方 B 站推荐。它只取当前已验证 B 站账号的推荐首屏作为候选，在本机 Go 服务排序；候选、画像、行为事件和推荐轮次按 `bilibili-<MID>` 保存到 Go 服务的 SQLite。卡片达到至少 50% 可见度后才报告该轮 rank 的真实曝光；预取不报曝光。点击、喜欢和不感兴趣通过推荐 API 写入，成功后刷新画像。支持生成新轮、加载更多，以及查看五层画像、觉察、洞察、证据和探针；可从当前账号最近一页历史、收藏、关注同步候选。历史中至少 30 秒的有效观看进度会生成带原观看时间及观看比例的 `watch` 行为事件，导入收藏/关注只加入候选，不伪造操作时间。
+
+Go 服务由 Flutter 组合根启动并在应用退出时关闭。`tool/build-release.ps1` 调用 `tool/build-backend-runtime.ps1` 构建目标 Go 二进制：Windows 与 Linux 放进对应运行包，macOS sidecar 随 `.app` 签名，Android arm64 放进 APK 的 native library 目录；iOS 无进程型 Go 后端。开发构建可用 `BILISAIL_BACKEND_EXECUTABLE` 指向原生服务文件。Go API token 留在系统安全存储，服务仅监听回环地址。
+
+在「哔帆推荐」中点击「连接扩展」生成一次显示的设备密钥。重启应用后，在该页查看本机地址和端口，再到扩展设置填写后端地址、端口与密钥。启动时须经 B 站核验已保存的账号 MID 才会打开配对。退出账号或切换 MID 会关闭旧子进程，重新进入本机推荐需要重启应用。当前候选使用上游 Chrome 商店 Origin，新的扩展协议需要与仓库构建版本配套，本地加载的扩展 ID 接入待随集成补齐。Firefox 的 Origin 随浏览器 profile 变化。Cookie 接收保持关闭。包入方式、实测和剩余验收见 [本机推荐与扩展验证](validation/local-go-recommendation.md)。
+
 日期：2026-10-27。承接[推荐流设置](recommendation-settings-design.md)，本轮接入 App 来源、独立 buvid、可选 App 授权和服务端反馈，保留原 Web 来源及已保存设置。
 
 2026-11-28 推荐请求、扫码和 Neuron 曝光／点击统一使用 Android 手机版。4:3 读取双列小卡封面，16:9 读取单列封面。切换比例会重置 App 推荐游标，显示与当前比例匹配的列表。[封面实测](validation/shared-video-cards.md#android-手机版推荐封面) · [统一登录](unified-login-design.md)

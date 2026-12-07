@@ -15,7 +15,7 @@ for pattern, handler := range recommendationapi.Routes(svc, authenticator) {
 }
 ```
 
-`recommendation.New` 也可直接供后端调用。签发端须为有权读写个性化数据的应用 Bearer 设置 `sourceapi.Principal.RecommendationProfile = true`。这项权限由服务端设置。所有推荐与画像路由（含配置查询）对缺少权限的 Bearer 返回 `403 recommendation_profile_denied`，对无效凭据返回 401。业务层也检查这项权限以及主体、`AllowedSources` 和账号归属。只向有权读写个性化数据的应用发放已授权的 Bearer。来源写入和旧扩展会话继续使用各自的入口。
+`bilisaild` 将 `Routes` 挂到主 mux，推荐和来源接口共用同一 SQLite。签发端通过 `sourceapi.Principal.RecommendationProfile` 授予推荐和画像权限。所有推荐和画像路由（含配置查询）对缺少权限的 Bearer 返回 `403 recommendation_profile_denied`，对无效凭据返回 401。业务层同时检查主体、`AllowedSources` 与账号归属。候选和行为读写继续使用 [来源 API](source-api-v1.md)，扩展使用独立的配对会话。
 
 ## 一次换批、续页和反馈
 
@@ -85,4 +85,4 @@ for pattern, handler := range recommendationapi.Routes(svc, authenticator) {
 
 依据 OpenBiliClaw `61a2806`（MIT）中 `recommendation/engine.py`、`recommendation/director/controller.py`、`soul/profile.py`、`soul/overrides.py`、`soul/topic_lifecycle.py` 和两类 speculator 的行为独立实现。Go 版采用上游探针数据模型的 14／3 天默认值；该提交的上游部署配置默认两类都是 3 天。Go 独有的显式 `restore` 保留同一探针的累计推迟次数。
 
-Go 版在单轮候选窗口编排。模型传输、视觉／关键帧计算和向量索引由注入的提供方负责。从服务进程对外提供本模块还需要组合根挂载 `recommendationapi.Routes`，并由签发端给应用 Bearer 授权。独立 handler 已用临时 SQLite 验证。
+Go 版在单轮候选窗口编排。基础排序和画像在本地计算。模型传输、视觉／关键帧计算和向量索引由注入的提供方负责。启用能力时缺少提供方会返回 `503 provider_unavailable`。

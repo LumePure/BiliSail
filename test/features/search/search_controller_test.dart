@@ -18,10 +18,18 @@ void main() {
   late _DeferredRepository repository;
   late ProviderContainer container;
   late SearchController controller;
+  late List<String> reportedQueries;
   setUp(() {
     repository = _DeferredRepository();
+    reportedQueries = [];
     container = ProviderContainer(
-      overrides: [searchRepositoryProvider.overrideWithValue(repository)],
+      overrides: [
+        searchRepositoryProvider.overrideWithValue(repository),
+        searchQuerySourceReporterProvider.overrideWithValue((query) async {
+          reportedQueries.add(query);
+          return true;
+        }),
+      ],
     );
     controller = container.read(searchControllerProvider.notifier);
   });
@@ -39,6 +47,7 @@ void main() {
       await old;
       final state = container.read(searchControllerProvider);
       expect(state.query, 'new');
+      expect(reportedQueries, ['new']);
       expect(
         (state.items.value?.single as SearchVideoEntry).video.title,
         'new',

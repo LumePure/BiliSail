@@ -45,6 +45,7 @@ BiliSail（哔帆）是一个专注观看体验的跨平台 Bilibili 第三方�
 | 弹幕 | `bili_danmaku`：Dart 调度 + `canvas_danmaku` 绘制适配 | 保留确认媒体／到达时钟、布局、字体效果和有界缓存；上游负责批量 Canvas 合成，见[迁移](predidit-media-migration.md) |
 | 持久化 | Drift/SQLite、安全存储、文件缓存 | 结构化数据、凭据、媒体文件分别管理 |
 | 并发 | Dart async + 有界任务队列；重解析放 isolate | 不把异步网络请求等同于 CPU 并行 |
+| 本机推荐与画像 | Go `bilisaild` + SQLite，通过版本化 Source API / Recommendation API 访问 | B 站仍由 Flutter/Dart 既有 Repository 读取；Go 负责账号隔离候选、排序、可见曝光、反馈学习与画像；无 Cookie 代理或独立 Web 页面 |
 | 原生系统能力 | Flutter 插件，缺口才写 Kotlin/Swift/C++ 适配 | 仅平台层接触系统 API |
 | Rust | 暂不作为 MVP 必需依赖 | 通过性能数据或明确的跨语言复用需求决定是否引入 FRB |
 
@@ -52,7 +53,7 @@ UI/数据分离与 Repository 边界参考 [Flutter 架构建议](https://docs.f
 
 ## 3. 系统上下文与依赖
 
-应用默认直接连接 Bilibili 的 API、媒体 CDN 与直播消息服务，不部署中间服务。账号凭据保存在本机；UI 不直接发协议请求。
+应用默认直接连接 Bilibili 的 API、媒体 CDN 与直播消息服务，不部署远程中间服务。B 站数据通过现有 Dart Repository 访问；本机 Go 进程只持有本机学习数据库和 API token，不收 Cookie、不代替客户端调用 B 站。账号凭据保存在系统安全存储；UI 不直接发协议请求。
 
 ```mermaid
 flowchart TB
@@ -62,6 +63,8 @@ flowchart TB
   Data[Repository 数据实现] -. 实现 .-> Repos
   Data --> API[bili_api：HTTP / Protobuf / WebSocket]
   Data --> Storage[SQLite / 文件 / 安全存储]
+  App --> LocalGo[本机 Go 推荐服务]
+  LocalGo --> LearnDB[本机候选 / 反馈 / 画像 SQLite]
   API --> Bili[Bilibili API 与直播消息服务]
   App --> Session[PlaybackSession 播放编排]
   Session --> Player[bili_player 后端适配]

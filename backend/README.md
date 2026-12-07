@@ -11,9 +11,17 @@ $env:BILISAIL_ALLOWED_SOURCES = 'demo'
 rtk proxy ./build/bilisaild.exe --listen 127.0.0.1:0 --db build/source-api/runtime.sqlite
 ```
 
-服务在启动日志报告实际监听地址。用 `GET /healthz` 确认 SQLite 已就绪，`GET /api/v1` 可查看 API 入口。固定连接地址默认是 `127.0.0.1:8420`。非回环监听需要同时设置 `--tls-cert` 和 `--tls-key`。Ctrl+C 或 SIGTERM 停止接入并关闭流连接，给已有请求最多 10 秒退出。用原数据库路径和同一主体 ID 重启，可继续查询记录并恢复租约。Bearer 从环境注入，重启时可轮换。接入方通过系统安全存储保留自己的认证材料。
+服务在启动日志报告实际监听地址；进程由应用管理时，标准输出另发一行 `BILISAIL_READY 127.0.0.1:<port>`，供父进程确认已成功绑定。`BILISAIL_SHUTDOWN` 标准输入行请求优雅退出。用 `GET /healthz` 确认 SQLite 已就绪，`GET /api/v1` 可查看 API 入口。固定连接地址默认是 `127.0.0.1:8420`。非回环监听需要同时设置 `--tls-cert` 和 `--tls-key`。Ctrl+C、SIGTERM 或父进程关闭命令停止接入并关闭流连接，给已有请求最多 10 秒退出。用原数据库路径和同一主体 ID 重启，可继续查询记录并恢复租约。Bearer 从环境注入，重启时可轮换。接入方通过系统安全存储保留自己的认证材料。
+
+启动时，若认证主体的 `BILISAIL_ALLOWED_SOURCES` 包含 `bilibili`，服务会在同一 SQLite 中登记 Bilibili 来源能力；推荐和画像 v1 路由也挂到主 API mux。客户端仍需用当前已验证的 MID 调用来源账号 `PUT`，之后才能写入候选或创建推荐轮次。Go 服务不访问 Bilibili，也不接收 Cookie，推荐反馈只写本机学习库。
 
 未指定 `--db` 时，默认使用系统用户配置目录下的 `BiliSail/backend/runtime.sqlite`。该文件有独立的 SQLite `application_id`，事务内执行内嵌迁移与版本登记。现有 SQLite 存储应保留原路径，由后续导入流程迁移。
+
+## BiliSail 应用内运行
+
+`tool/build-release.ps1` 在支持的平台先调用 `tool/build-backend-runtime.ps1` 编译同版本 Go sidecar，再把它放入应用运行包：Windows/Linux 放在 Flutter 可执行文件旁，macOS 放在 `.app/Contents/MacOS` 并与应用一起签名，Android arm64 放入 APK 的 `arm64-v8a` native library 目录。BiliSail 从该平台目录启动子进程；开发构建可用 `BILISAIL_BACKEND_EXECUTABLE` 覆盖路径。iOS 不支持这种进程型后端。交叉编译通过不等于设备进程启动已验收；Android 和 macOS 的实机/签名启动仍以 BiliSail 记录为准。
+
+BiliSail 默认传入本机 API token、主体和 `bilibili` 来源范围。用户配置扩展配对后，子进程还接收设备密钥摘要、精确 Origin、账号映射和本次启动的短期标识。Flutter 核验当前 B 站 MID 后，通过子进程标准输入开启扩展配对和任务/行为桥接。应用当前没有 Cookie 接收窗口，Cookie 请求返回 `503 credential_handoff_unavailable`。
 
 ## 开始接入
 
@@ -22,6 +30,7 @@ rtk proxy ./build/bilisaild.exe --listen 127.0.0.1:0 --db build/source-api/runti
 - Go 消费方导入 `github.com/CKopoer/BiliSail/backend/sourceapi`。`Repository` 提供候选、行为游标、任务和流端口。进程内组合使用 `internal/sqlite`，按已鉴权的主体与来源、账号传递范围。
 - [OpenBiliClaw 扩展接续](docs/extension-boundary.md) 记录上游线协议和 Go 端接入点。
 - [推荐与账号画像 API v1](docs/recommendation-v1.md) 说明推荐轮次、曝光、反馈、五层画像和探针的独立接入入口。
+- [浏览器扩展边界](docs/extension-boundary.md) 记录配对、任务、行为和 Cookie 路由各自的开启条件。
 
 ## 检查
 
