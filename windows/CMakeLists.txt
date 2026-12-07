@@ -2,6 +2,9 @@
 cmake_minimum_required(VERSION 3.14)
 project(bilisail LANGUAGES CXX)
 
+# WebView's pinned NuGet packages use the same feed as installer tooling.
+configure_file(packaging/NuGet.Config "${CMAKE_BINARY_DIR}/NuGet.Config" COPYONLY)
+
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
 set(BINARY_NAME "bilisail")
