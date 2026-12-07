@@ -28,11 +28,11 @@
 
 ## Cookie 只经用户同意的本机交接
 
-BiliSail 负责登录、播放、账号操作和凭据持久化。扩展通过浏览器已有会话核验身份，向 Go 提交账号 MID、候选、事件和任务结果。当前 App 运行方式的 Cookie 探测和接收返回 `503 credential_handoff_unavailable`。
+BiliSail 负责登录、播放、账号操作和凭据持久化。扩展通过浏览器已有会话核验身份。受管服务仅在用户打开两分钟的[登录窗口](../../docs/validation/browser-cookie-import.md)后接纳 Cookie。核验完成前的临时配对只处理身份和登录交接，候选、任务与行为请求返回 `403 cookie_import_only`。
 
 若产品启用浏览器导入，组合层在用户确认后为绑定账号打开一次性接收窗口，将唤醒通道注入 `Options.CookieRequests`。后台 WebSocket 收到用户批准信号后发出 `{type:"bilibili_cookie_sync_requested",request_id,expires_at_ms}`。扩展必须先用同一配对 Bearer、MID、epoch、Origin 与服务端点请求 `GET /api/bilibili/cookie`；只有收到 `204` 后才读取 B 站登录 Cookie。接着 `POST /api/bilibili/cookie`，通过 `X-Bili-Cookie-Request-ID` 回传相同 ID。服务端把请求 ID 绑定到配对会话、主机/协议、账号、MID 和 epoch；上传前校验并一次性消费批准窗口，重复或过期 ID、账号切换、配对会话或端点不一致都拒绝。仅发送 Bilibili API 所需的 Cookie 名称，不读取或发送其他平台的 Cookie。
 
-在 `Options.CookieHandoff` 上，`ReadyForBilibiliCookie` 回报该账号窗口是否开放；`AcceptBilibiliCookie` 重新核对并消费窗口，再把内存中的字节交给 `BiliSailBrowserLogin.importCookie`。接收窗与 Dart 调用由产品组合层管理；Dart 通过 `SessionRepository.completeWebLoginForAccount(expectedMid: ...)` 在安全存储写入前比较服务端 `/nav` 返回的权威 MID 与已配对 MID。只有 Cookie 校验、MID 比较和安全保存都成功，Go 才回 `{ok:true,authenticated:true}`。旧 Cookie header 无域、路径和过期信息，Dart 只允许必要字段用于 B 站 API 的 HTTPS 主机；已登录时不覆盖现有会话。对处于初始登录状态的客户端，直接用 BiliSail 登录也不需要扩展导入。
+在 `Options.CookieHandoff` 上，`BilibiliCookieWindow` 返回账号当前开启的窗口身份。浏览器授权和提交匹配该窗口。表单由桌面父进程打开。Go 的 `AcceptBilibiliCookie` 消费该窗口，经私有管道将内存中的字节交给 `BiliSailBrowserLogin.importCookie`。Dart 通过 `SessionRepository.completeWebLoginForAccount(expectedMid: ...)` 在安全存储写入前比较服务端 `/nav` 返回的权威 MID 与配对 MID。Cookie 校验、MID 比较和安全保存完成后，Go 回 `{ok:true,authenticated:true}`。旧 Cookie header 无域、路径和过期信息，Dart 仅将必要字段用于 B 站 API 的 HTTPS 主机。
 
 ## Flutter 注入
 
@@ -44,4 +44,4 @@ BiliSail 负责登录、播放、账号操作和凭据持久化。扩展通过�
 
 在 `extension/` 执行 `npm ci` 和 `npm run build`。用 Chrome 或 Edge 的扩展管理页加载包含 `manifest.json` 的整个 `extension/` 目录，复制实际扩展 ID。在「哔帆推荐 → 连接扩展」粘贴该 ID，生成并复制设备密钥。重启 BiliSail，在扩展设置填写「哔帆推荐」页显示的后端地址及端口，再使用设备密钥配对。每次启动的端口显示在页面上。
 
-系统安全存储保存摘要、精确扩展 Origin 和账号绑定。Go 子进程保持扩展鉴权暂停，直到 Flutter 核验 B 站 MID、登记账号并通过标准输入发送 `BILISAIL_ACTIVATE_EXTENSION`。换号会关闭旧扩展服务。每次启动使用新的 `BILISAIL_EXTENSION_SESSION_EPOCH`。BiliSail 扩展构建关闭其他站点的后台 Cookie 和登录态同步。
+系统安全存储保存摘要、精确扩展 Origin 和账号绑定。Go 子进程仅在明确请求时开启临时 Cookie 交接。Flutter 核验 B 站 MID、登记账号后，通过标准输入发送 `BILISAIL_ACTIVATE_EXTENSION` 开放任务和行为。退出登录停用完整配对，切换至其他账号会撤销旧配对。每次启动使用新的 `BILISAIL_EXTENSION_SESSION_EPOCH`。BiliSail 扩展构建关闭其他站点的后台 Cookie 和登录态同步。

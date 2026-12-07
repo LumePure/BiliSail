@@ -33,8 +33,14 @@ final class BiliExtensionPairingStore {
   Future<GeneratedBiliExtensionPairing> generateForVerifiedMid(
     String verifiedMid, {
     required String extensionId,
+  }) => generateForBrowserLogin(verifiedMid, extensionId: extensionId);
+
+  /// The claimed MID only restricts the import until login verifies it.
+  Future<GeneratedBiliExtensionPairing> generateForBrowserLogin(
+    String requestedMid, {
+    required String extensionId,
   }) => _serialize(() async {
-    final account = BiliSailAccount.fromVerifiedMid(verifiedMid);
+    final account = BiliSailAccount.fromVerifiedMid(requestedMid);
     final origin = ExtensionPairingConfig.originForChromiumId(extensionId);
     if (origin == null) throw const FormatException('Invalid extension ID.');
     final random = Random.secure();

@@ -1,6 +1,7 @@
 import '../features/downloads/data/android_public_download_storage.dart';
 import '../features/downloads/data/ios_download_photos_exporter.dart';
 import '../bilisail_source/data_adapter.dart';
+import '../bilisail_source/browser_login.dart';
 import 'video_card_watch_later.dart';
 
 import 'dart:async';
@@ -56,6 +57,7 @@ import '../core/storage/credential_store.dart';
 import '../core/storage/image_byte_cache.dart';
 import '../core/presentation/app_image_provider.dart';
 import '../features/auth/application/auth_controller.dart';
+import '../features/auth/application/browser_login_import.dart';
 import '../features/auth/domain/auth_repository.dart';
 import '../features/auth/application/account_overview_controller.dart';
 import '../features/auth/data/api_account_overview_repository.dart';
@@ -182,6 +184,7 @@ class AppDependencies {
     this._goBackendProcess,
     this.extensionPairingStore,
     this._extensionPairingSubscription,
+    this._browserLoginImport,
   );
 
   final AppDatabase database;
@@ -191,6 +194,7 @@ class AppDependencies {
   final GoBackendProcess _goBackendProcess;
   final BiliExtensionPairingStore extensionPairingStore;
   final StreamSubscription<AuthState> _extensionPairingSubscription;
+  final BrowserLoginImport? _browserLoginImport;
   final CredentialStore _appRecommendationCredentials;
   late final appRecommendationIdentity = AppRecommendationIdentityStore(
     database: database,
@@ -535,9 +539,10 @@ class AppDependencies {
       extensionPairing: extensionPairing,
     );
     var pairingInvalidated = false;
-    var pairingActivated = false;
-    final extensionPairingSubscription = session.changes.listen((auth) {
-      if (pairingInvalidated ||
+    var browserImportRunning = false;
+    void updateExtensionPairing(AuthState auth) {
+      if (!identical(session.current, auth) ||
+          pairingInvalidated ||
           auth.status == AuthStatus.restoring ||
           auth.isBusy ||
           auth.status == AuthStatus.waitingScan ||
@@ -546,24 +551,30 @@ class AppDependencies {
           auth.status == AuthStatus.expired) {
         return;
       }
+      if (browserImportRunning && auth.isSignedIn) return;
       unawaited(() async {
         final startupPairing = extensionPairing;
         final epoch = requests.sessionEpoch;
         try {
+          if (!auth.isSignedIn && startupPairing != null) {
+            await goBackendProcess.deactivateExtension();
+          }
           final configured = await extensionPairingStore.read();
           if (epoch != requests.sessionEpoch || pairingInvalidated) return;
           if (startupPairing != null &&
-              (!auth.isSignedIn ||
-                  auth.mid != startupPairing.platformAccountId)) {
+              auth.isSignedIn &&
+              auth.mid != startupPairing.platformAccountId) {
             pairingInvalidated = true;
+            await goBackendProcess.deactivateExtension();
             await goBackendProcess.stopAfterPairingRevocation();
           }
           if (configured != null &&
-              (!auth.isSignedIn || auth.mid != configured.platformAccountId)) {
+              auth.isSignedIn &&
+              auth.mid != configured.platformAccountId) {
             await extensionPairingStore.revokeIfCurrent(configured);
           }
           if (startupPairing == null ||
-              pairingActivated ||
+              !auth.isSignedIn ||
               pairingInvalidated) {
             return;
           }
@@ -574,22 +585,101 @@ class AppDependencies {
               nav.mid == startupPairing.platformAccountId &&
               epoch == requests.sessionEpoch &&
               !pairingInvalidated) {
-            await goBackendProcess.activateExtension(startupPairing);
-            pairingActivated = true;
+            await goBackendProcess.activateExtension(
+              startupPairing,
+              isCurrent: () =>
+                  epoch == requests.sessionEpoch &&
+                  identical(session.current, auth) &&
+                  !pairingInvalidated,
+            );
           }
         } on Exception {
           // The child starts with pairing disabled. Shut down any old binding
           // even if its stored record is unavailable during an account change.
           if (epoch == requests.sessionEpoch &&
               startupPairing != null &&
-              (!auth.isSignedIn ||
-                  auth.mid != startupPairing.platformAccountId)) {
+              auth.isSignedIn &&
+              auth.mid != startupPairing.platformAccountId) {
             pairingInvalidated = true;
             await goBackendProcess.stopAfterPairingRevocation();
           }
         }
       }());
-    });
+    }
+
+    final extensionPairingSubscription = session.changes.listen(
+      updateExtensionPairing,
+    );
+    final startupPairing = extensionPairing;
+    final backendAddress = goBackendProcess.address;
+    final browserLogin = BiliSailBrowserLogin(session);
+    final browserLoginImport =
+        backendAddress == null ||
+            !(Platform.isWindows || Platform.isMacOS || Platform.isLinux)
+        ? null
+        : BrowserLoginImport(
+            address: backendAddress,
+            pairedMid: startupPairing?.platformAccountId,
+            prepare: (mid, extensionId) async {
+              final auth = session.current;
+              if (auth.isSignedIn || auth.isBusy) {
+                throw const BrowserCookieImportError('请先结束当前登录');
+              }
+              final pairing = await extensionPairingStore
+                  .generateForBrowserLogin(mid, extensionId: extensionId);
+              if (!identical(session.current, auth)) {
+                await extensionPairingStore.revokeIfCurrent(
+                  pairing.configuration,
+                );
+                throw const BrowserCookieImportError('登录状态已改变，请重试');
+              }
+              return pairing.oneTimeKey;
+            },
+            run: (cancellation) async {
+              final auth = session.current;
+              if (startupPairing == null ||
+                  auth.isSignedIn ||
+                  auth.isBusy ||
+                  pairingInvalidated) {
+                throw const BrowserCookieImportError('请先配对扩展，或结束当前登录');
+              }
+              final configured = await extensionPairingStore.read();
+              if (configured?.deviceRecord != startupPairing.deviceRecord ||
+                  !identical(session.current, auth)) {
+                throw const BrowserCookieImportError('配对或登录状态已改变，请重启哔帆后重试');
+              }
+              var importing = false;
+              browserImportRunning = true;
+              final subscription = session.changes.listen((next) {
+                if (!importing && !identical(next, auth)) cancellation.cancel();
+                if (next.isSignedIn &&
+                    next.mid != startupPairing.platformAccountId) {
+                  cancellation.cancel();
+                }
+              });
+              try {
+                await goBackendProcess.importBrowserCookie(
+                  cancellation: cancellation,
+                  accept: (bytes) async {
+                    importing = true;
+                    await browserLogin.importCookie(
+                      account: BiliSailAccount.fromVerifiedMid(
+                        startupPairing.platformAccountId,
+                      ),
+                      bytes: bytes,
+                      cancellation: cancellation,
+                    );
+                  },
+                );
+              } finally {
+                await subscription.cancel();
+                browserImportRunning = false;
+                if (session.current.isSignedIn) {
+                  updateExtensionPairing(session.current);
+                }
+              }
+            },
+          );
     dependencies = AppDependencies._(
       database,
       requests,
@@ -618,6 +708,7 @@ class AppDependencies {
       goBackendProcess,
       extensionPairingStore,
       extensionPairingSubscription,
+      browserLoginImport,
     );
     if (coreLog != null) {
       androidDownloadStorage?.startMediaScanLogging(coreLog);
@@ -668,6 +759,7 @@ class AppDependencies {
         downloadSourceRepositoryProvider.overrideWithValue(downloadSources),
         sessionEpochProvider.overrideWithValue(() => requests.sessionEpoch),
         goBackendProcessProvider.overrideWithValue(_goBackendProcess),
+        browserLoginImportProvider.overrideWithValue(_browserLoginImport),
         biliExtensionPairingStoreProvider.overrideWithValue(
           extensionPairingStore,
         ),

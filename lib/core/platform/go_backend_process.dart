@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as path;
 
+import '../../domain/request_cancellation.dart';
 import 'extension_pairing_config.dart';
 import '../network/go_backend_api_client.dart';
 import '../storage/credential_store.dart';
@@ -90,6 +91,9 @@ final class GoBackendProcess {
   Future<void>? _closing;
   bool _isClosing = false;
   GoBackendProcessStatus _status;
+  int _cookieWindowID = 0;
+  _CookieWindow? _cookieWindow;
+  Future<void> _commandQueue = Future<void>.value();
 
   GoBackendProcessStatus get status => _status;
   Stream<GoBackendProcessStatus> get changes => _changes.stream;
@@ -240,6 +244,16 @@ final class GoBackendProcess {
         .transform(utf8.decoder)
         .transform(const LineSplitter())
         .listen((line) {
+          if (line.startsWith('BILISAIL_COOKIE_OFFER ')) {
+            unawaited(backend._acceptCookieOffer(line));
+            return;
+          }
+          final importWindow = backend._cookieWindow;
+          if (importWindow != null &&
+              line == 'BILISAIL_COOKIE_WITHDRAWN ${importWindow.id}') {
+            importWindow.cancellation.cancel();
+            return;
+          }
           if (!line.startsWith('BILISAIL_READY ')) return;
           final address = line.substring('BILISAIL_READY '.length).trim();
           final uri = Uri.tryParse('http://$address');
@@ -286,6 +300,7 @@ final class GoBackendProcess {
           );
         }
         if (!backend._isClosing) {
+          backend._cookieWindow?.cancellation.cancel();
           backend._apiClient?.close();
           backend._apiClient = null;
           backend._setStatus(
@@ -420,7 +435,106 @@ final class GoBackendProcess {
 
   Future<void> close() => _closing ??= _close();
 
-  Future<void> activateExtension(ExtensionPairingConfig pairing) async {
+  Future<void> importBrowserCookie({
+    required RequestCancellation cancellation,
+    required Future<void> Function(List<int> bytes) accept,
+  }) async {
+    final process = _process;
+    if (process == null || _isClosing || _cookieWindow != null) {
+      throw const BrowserCookieImportError('本机浏览器登录暂不可用');
+    }
+    if (cancellation.isCancelled) return;
+    final window = _CookieWindow(++_cookieWindowID, cancellation, accept);
+    _cookieWindow = window;
+    final stop = cancellation.onCancel(() {
+      if (!window.result.isCompleted) {
+        window.result.completeError(const BrowserCookieImportError('已取消浏览器登录'));
+      }
+    });
+    var accepted = false;
+    try {
+      await Future.wait([
+        _writeCommand(process, 'BILISAIL_REQUEST_COOKIE ${window.id}'),
+        window.result.future,
+      ], eagerError: true).timeout(const Duration(minutes: 2));
+      accepted = true;
+    } on TimeoutException {
+      throw const BrowserCookieImportError('等待浏览器登录超时，请检查扩展地址和账号后重试');
+    } on IOException {
+      throw const BrowserCookieImportError('无法与本机浏览器登录服务通信');
+    } finally {
+      stop();
+      if (!accepted) cancellation.cancel();
+      _cookieWindow = null;
+      if (!_isClosing) {
+        try {
+          await _writeCommand(process, 'BILISAIL_CANCEL_COOKIE ${window.id}');
+        } on IOException {
+          // Exiting the child also closes the import window.
+        }
+      }
+    }
+  }
+
+  Future<void> _acceptCookieOffer(String line) async {
+    final process = _process;
+    final window = _cookieWindow;
+    if (process == null ||
+        window == null ||
+        window.offered ||
+        window.cancellation.isCancelled ||
+        window.result.isCompleted) {
+      return;
+    }
+    final prefix = 'BILISAIL_COOKIE_OFFER ${window.id} ';
+    if (!line.startsWith(prefix) || line.length > prefix.length + 21848) {
+      return;
+    }
+    window.offered = true;
+    List<int>? credential;
+    try {
+      credential = base64Decode(line.substring(prefix.length));
+      await window.accept(credential);
+      if (!window.cancellation.isCancelled && !window.result.isCompleted) {
+        await _writeCommand(
+          process,
+          'BILISAIL_COOKIE_ACCEPTED ${window.id}',
+          isCurrent: () => !_isClosing && !window.cancellation.isCancelled,
+        );
+        if (!window.result.isCompleted) window.result.complete();
+      }
+    } on Exception {
+      if (!window.result.isCompleted) {
+        window.result.completeError(
+          const BrowserCookieImportError('浏览器登录验证失败，请确认 B 站账号一致后重试'),
+        );
+      }
+    } finally {
+      if (credential != null) credential.fillRange(0, credential.length, 0);
+    }
+  }
+
+  Future<void> _writeCommand(
+    Process process,
+    String command, {
+    bool Function()? isCurrent,
+  }) {
+    final write = _commandQueue.then((_) async {
+      if (isCurrent != null && !isCurrent()) return;
+      process.stdin.writeln(command);
+      await process.stdin.flush();
+    });
+    _commandQueue = write.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return write;
+  }
+
+  Future<void> activateExtension(
+    ExtensionPairingConfig pairing, {
+    required bool Function() isCurrent,
+  }) async {
     final process = _process;
     final client = _apiClient;
     if (process == null || client == null || _isClosing) return;
@@ -429,9 +543,18 @@ final class GoBackendProcess {
       '/api/v1/sources/${pairing.sourceId}/accounts/${pairing.accountId}',
       body: {'platformAccountId': pairing.platformAccountId},
     );
-    if (_isClosing) return;
-    process.stdin.writeln('BILISAIL_ACTIVATE_EXTENSION');
-    await process.stdin.flush();
+    if (_isClosing || !isCurrent()) return;
+    await _writeCommand(
+      process,
+      'BILISAIL_ACTIVATE_EXTENSION',
+      isCurrent: () => !_isClosing && isCurrent(),
+    );
+  }
+
+  Future<void> deactivateExtension() async {
+    final process = _process;
+    if (process == null || _isClosing) return;
+    await _writeCommand(process, 'BILISAIL_DEACTIVATE_EXTENSION');
   }
 
   Future<void> stopAfterPairingRevocation() => _closing ??= _close(
@@ -443,13 +566,13 @@ final class GoBackendProcess {
 
   Future<void> _close({GoBackendProcessStatus? finalStatus}) async {
     _isClosing = true;
+    _cookieWindow?.cancellation.cancel();
     _apiClient?.close();
     _apiClient = null;
     final process = _process;
     if (process != null) {
       try {
-        process.stdin.writeln('BILISAIL_SHUTDOWN');
-        await process.stdin.flush();
+        await _writeCommand(process, 'BILISAIL_SHUTDOWN');
       } on Exception {
         // A child that already exited has no stdin to notify.
       }
@@ -466,6 +589,22 @@ final class GoBackendProcess {
     _setStatus(finalStatus ?? const GoBackendProcessStatus.stopped());
     await _changes.close();
   }
+}
+
+final class BrowserCookieImportError implements Exception {
+  const BrowserCookieImportError(this.message);
+
+  final String message;
+}
+
+final class _CookieWindow {
+  _CookieWindow(this.id, this.cancellation, this.accept);
+
+  final int id;
+  final RequestCancellation cancellation;
+  final Future<void> Function(List<int> bytes) accept;
+  final result = Completer<void>();
+  bool offered = false;
 }
 
 final class _InvalidReadinessAddress implements Exception {

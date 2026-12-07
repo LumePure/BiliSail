@@ -74,6 +74,7 @@ func run() error {
 		return fmt.Errorf("configure API authentication: %w", err)
 	}
 	var extension *auth.Extension
+	var cookieImport *managedCookieImport
 	extensionOrigin := ""
 	if record := os.Getenv("BILISAIL_EXTENSION_DEVICE_RECORD"); record != "" {
 		extensionSource := os.Getenv("BILISAIL_EXTENSION_SOURCE")
@@ -82,13 +83,17 @@ func run() error {
 		}
 		extensionOrigin = os.Getenv("BILISAIL_EXTENSION_ORIGIN")
 		extensionEpoch := os.Getenv("BILISAIL_EXTENSION_SESSION_EPOCH")
+		extensionAccount := os.Getenv("BILISAIL_EXTENSION_ACCOUNT")
 		extension, err = auth.NewExtension(auth.ExtensionConfig{
 			Record: record, Origin: extensionOrigin,
-			PrincipalID: principalID, SourceID: extensionSource, AccountID: os.Getenv("BILISAIL_EXTENSION_ACCOUNT"),
+			PrincipalID: principalID, SourceID: extensionSource, AccountID: extensionAccount,
 			SessionEpoch: extensionEpoch, RequireActivation: extensionEpoch != "",
 		}, token, time.Now)
 		if err != nil {
 			return fmt.Errorf("configure extension pairing: %w", err)
+		}
+		if extensionEpoch != "" && !isTLSRequired(*listen) && *tlsCert == "" {
+			cookieImport = newManagedCookieImport(extension, extensionAccount, os.Stdout)
 		}
 	}
 	store, err := sqlite.Open(*dbPath)
@@ -104,6 +109,10 @@ func run() error {
 	if extension != nil {
 		extensionOptions = &extensionbridge.Options{
 			Pairing: extension, Repository: store, Origin: extensionOrigin, Context: serviceContext,
+		}
+		if cookieImport != nil {
+			extensionOptions.CookieHandoff = cookieImport
+			extensionOptions.CookieRequests = cookieImport.requests
 		}
 	}
 	if err := registerProductRoutes(mux, store, authenticator, principal, time.Now(), extensionOptions); err != nil {
@@ -143,12 +152,17 @@ func run() error {
 	go func() {
 		scanner := bufio.NewScanner(os.Stdin)
 		for scanner.Scan() {
-			switch scanner.Text() {
+			command, id, _ := strings.Cut(scanner.Text(), " ")
+			switch command {
 			case "BILISAIL_ACTIVATE_EXTENSION":
 				extension.Activate()
+			case "BILISAIL_DEACTIVATE_EXTENSION":
+				extension.Deactivate()
 			case "BILISAIL_SHUTDOWN":
 				close(shutdownRequests)
 				return
+			default:
+				cookieImport.command(command, id)
 			}
 		}
 	}()

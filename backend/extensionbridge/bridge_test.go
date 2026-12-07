@@ -338,11 +338,14 @@ type testHandoff struct {
 	accept func(context.Context, AccountScope, []byte) error
 }
 
-func (h testHandoff) ReadyForBilibiliCookie(context.Context, AccountScope) bool {
-	return h.accept != nil
+func (h testHandoff) BilibiliCookieWindow(context.Context, AccountScope) string {
+	if h.accept == nil {
+		return ""
+	}
+	return "test-window"
 }
 
-func (h testHandoff) AcceptBilibiliCookie(ctx context.Context, scope AccountScope, cookie []byte) error {
+func (h testHandoff) AcceptBilibiliCookie(ctx context.Context, scope AccountScope, _ string, cookie []byte) error {
 	return h.accept(ctx, scope, cookie)
 }
 

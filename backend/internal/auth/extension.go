@@ -27,16 +27,18 @@ type ExtensionConfig struct {
 type ExtensionSession struct {
 	PrincipalID, SourceID, AccountID string
 	ExpiresAt                        time.Time
+	CookieImportOnly                 bool
 }
 
 type Extension struct {
-	config     ExtensionConfig
-	signingKey []byte
-	now        func() time.Time
-	mu         sync.Mutex
-	failures   int
-	resetAt    time.Time
-	active     atomic.Bool
+	config              ExtensionConfig
+	signingKey          []byte
+	now                 func() time.Time
+	mu                  sync.Mutex
+	failures            int
+	resetAt             time.Time
+	active              atomic.Bool
+	cookieImportExpires atomic.Int64
 }
 
 var extensionOrigin = regexp.MustCompile("^(chrome-extension://[a-p]{32}|moz-extension://[a-f0-9-]{36})$")
@@ -71,6 +73,30 @@ func (e *Extension) Activate() {
 	if e != nil {
 		e.active.Store(true)
 	}
+}
+
+func (e *Extension) Deactivate() {
+	if e != nil {
+		e.active.Store(false)
+	}
+}
+
+// SetCookieImportExpiry is controlled by the desktop parent's private input.
+// It permits the credential exchange without granting a verified account's
+// events or tasks before the Flutter login has completed.
+func (e *Extension) SetCookieImportExpiry(expires time.Time) {
+	if e == nil {
+		return
+	}
+	if expires.IsZero() {
+		e.cookieImportExpires.Store(0)
+		return
+	}
+	e.cookieImportExpires.Store(expires.UnixMilli())
+}
+
+func (e *Extension) acceptsCookieImport() bool {
+	return e.cookieImportExpires.Load() > e.now().UnixMilli()
 }
 
 func (e *Extension) Register(mux *http.ServeMux) {
@@ -110,11 +136,11 @@ func (e *Extension) WithCORS(next http.Handler) http.Handler {
 }
 
 func (e *Extension) exchange(w http.ResponseWriter, r *http.Request) {
-	if e == nil || !e.active.Load() {
+	if e == nil || (!e.active.Load() && !e.acceptsCookieImport()) {
 		extensionJSON(w, 403, map[string]string{"error": "extension_access_disabled"})
 		return
 	}
-	if origin := r.Header.Get("Origin"); origin != "" && origin != e.config.Origin {
+	if origin := r.Header.Get("Origin"); origin != e.config.Origin && (origin != "" || !e.active.Load()) {
 		extensionJSON(w, 403, map[string]string{"error": "origin_denied"})
 		return
 	}
@@ -163,7 +189,11 @@ func (e *Extension) AuthorizeWebSocket(r *http.Request) (ExtensionSession, error
 
 func (e *Extension) authorize(r *http.Request, websocket bool) (ExtensionSession, error) {
 	denied := errors.New("extension session is invalid")
-	if e == nil || !e.active.Load() {
+	if e == nil {
+		return ExtensionSession{}, denied
+	}
+	active := e.active.Load()
+	if !active && !e.acceptsCookieImport() {
 		return ExtensionSession{}, denied
 	}
 	origin := r.Header.Get("Origin")
@@ -189,6 +219,7 @@ func (e *Extension) authorize(r *http.Request, websocket bool) (ExtensionSession
 	return ExtensionSession{
 		PrincipalID: e.config.PrincipalID, SourceID: e.config.SourceID,
 		AccountID: e.config.AccountID, ExpiresAt: time.Unix(expiry, 0),
+		CookieImportOnly: !active,
 	}, nil
 }
 

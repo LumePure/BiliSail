@@ -6,7 +6,7 @@
 
 Go 服务由 Flutter 组合根启动并在应用退出时关闭。`tool/build-release.ps1` 调用 `tool/build-backend-runtime.ps1` 构建目标 Go 二进制：Windows 与 Linux 放进对应运行包，macOS sidecar 随 `.app` 签名，Android arm64 放进 APK 的 native library 目录；iOS 无进程型 Go 后端。开发构建可用 `BILISAIL_BACKEND_EXECUTABLE` 指向原生服务文件。Go API token 留在系统安全存储，服务仅监听回环地址。
 
-在「哔帆推荐」中点击「连接扩展」，填写本地加载的 Chrome 或 Edge 扩展 ID，生成一次显示的设备密钥。重启应用后，在该页查看本机地址和端口，再到扩展设置填写后端地址、端口与密钥。启动时须经 B 站核验已保存的账号 MID 才会打开配对。退出账号或切换 MID 会关闭旧子进程，重新进入本机推荐需要重启应用。浏览器使用本仓构建的扩展。包入方式、实测和剩余验收见 [本机推荐与扩展验证](validation/local-go-recommendation.md)。
+在「哔帆推荐」中点击「连接扩展」，填写本地加载的 Chrome 或 Edge 扩展 ID，生成一次显示的设备密钥。重启应用后，在该页查看本机地址和端口，再到扩展设置填写后端地址、端口与密钥。已登录账号经 B 站核验 MID 后开放任务和行为。游客可以在登录弹窗[从浏览器登录](validation/browser-cookie-import.md)。退出登录会停用任务和行为桥接，切换 MID 会撤销旧配对。本机验证见[本机推荐与扩展验证](validation/local-go-recommendation.md)。
 
 日期：2026-10-27。承接[推荐流设置](recommendation-settings-design.md)，本轮接入 App 来源、独立 buvid、可选 App 授权和服务端反馈，保留原 Web 来源及已保存设置。
 
