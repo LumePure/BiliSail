@@ -11,6 +11,11 @@ import 'package:bilisail/features/bili_recommendation/domain/bili_recommendation
 import 'package:bilisail/features/feed/domain/feed_repository.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+const _libraryPath =
+    '/api/v1/sources/bilibili/accounts/bilibili-42/recommendation-library';
+const _savedItem =
+    '{"collection":"watch-later","candidate":{"candidateId":"bilibili:BV1xx411c7mD","platformItemId":"BV1xx411c7mD","kind":"video","url":"https://www.bilibili.com/video/BV1xx411c7mD","title":"See later"},"savedAtMs":1000,"nativeAction":"add","nativeStatus":"unknown"}';
+
 void main() {
   late HttpServer server;
   late GoBackendApiClient client;
@@ -23,8 +28,14 @@ void main() {
     server.listen((request) async {
       final body = request.method == 'GET' || request.method == 'DELETE'
           ? null
-          : (jsonDecode(await utf8.decoder.bind(request).join()) as Map)
-                .cast<String, Object?>();
+          : await utf8.decoder
+                .bind(request)
+                .join()
+                .then(
+                  (text) => text.isEmpty
+                      ? null
+                      : (jsonDecode(text) as Map).cast<String, Object?>(),
+                );
       calls.add((request.method, request.uri.path, body));
       expect(
         request.headers.value(HttpHeaders.authorizationHeader),
@@ -34,6 +45,14 @@ void main() {
       final response = request.response;
       response.headers.contentType = ContentType.json;
       switch ((request.method, request.uri.path)) {
+        case ('GET', '$_libraryPath/watch-later'):
+          expect(
+            request.uri.queryParameters['before'],
+            '1000/watch-later/bilibili:BV1xx411c7mD',
+          );
+          response.write('{"apiVersion":"v1","data":{"items":[$_savedItem]}}');
+        case ('PATCH', '$_libraryPath/watch-later/bilibili:BV1xx411c7mD'):
+          response.write('{"apiVersion":"v1","data":$_savedItem}');
         case ('PUT', '/api/v1/sources/bilibili/accounts/bilibili-42'):
           response.statusCode = HttpStatus.ok;
           response.write(
@@ -179,6 +198,28 @@ void main() {
     expect(hints.explore, ['自然']);
     expect(hints.relatedCandidateIds, ['bilibili:BV1xx411c7mD']);
     expect(hints.useRanking, isTrue);
+  });
+
+  test('content library keeps its scoped cursor and displays an unknown native receipt', () async {
+    final account = BiliSailAccount.fromVerifiedMid('42');
+    final page = await repository.loadLibrary(
+      account: account,
+      section: BiliLibrarySection.watchLater,
+      before: '1000/watch-later/bilibili:BV1xx411c7mD',
+      cancellation: RequestCancellation(),
+    );
+    final item = page.items.single;
+    expect(item.content.video?.id.value, 'BV1xx411c7mD');
+    expect(item.nativeStatus, 'unknown');
+    await repository.recordNativeSave(
+      account: account,
+      collection: BiliLibrarySection.watchLater,
+      candidateId: item.content.candidateId,
+      remove: false,
+      status: 'unknown',
+      cancellation: RequestCancellation(),
+    );
+    expect(calls.last.$3, {'nativeAction': 'add', 'nativeStatus': 'unknown'});
   });
 
   test('withdrawing feedback sends the existing DELETE request', () async {

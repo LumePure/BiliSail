@@ -23,6 +23,10 @@ type Service interface {
 	History(context.Context, sourceapi.Principal, profile.Scope, string, int, int) ([]rec.Entry, error)
 	Impress(context.Context, sourceapi.Principal, profile.Scope, string, []int) error
 	Feedback(context.Context, sourceapi.Principal, profile.Scope, string, int, string) error
+	Open(context.Context, sourceapi.Principal, profile.Scope, string, int) error
+	SavedItems(context.Context, sourceapi.Principal, profile.Scope, string, string, int) ([]rec.SavedItem, string, error)
+	ChangeSaved(context.Context, sourceapi.Principal, profile.Scope, string, string, rec.SavedChange) (rec.SavedItem, error)
+	LibraryHistory(context.Context, sourceapi.Principal, profile.Scope, string, string, int) ([]rec.HistoryItem, string, error)
 	Profile(context.Context, sourceapi.Principal, profile.Scope) (profile.View, error)
 	Edit(context.Context, sourceapi.Principal, profile.Scope, profile.Edit) (profile.View, error)
 	Correct(context.Context, sourceapi.Principal, profile.Scope, profile.Correction) (profile.View, error)
@@ -141,6 +145,14 @@ func Routes(s Service, auth sourceapi.Authenticator) map[string]http.Handler {
 		return feedback(input.Kind, r)
 	})
 	route("DELETE "+runPath+"/feedback/{rank}", 200, func(_ http.ResponseWriter, r request) (any, error) { return feedback("", r) })
+	route("POST "+runPath+"/opens/{rank}", 200, func(_ http.ResponseWriter, r request) (any, error) {
+		rank, err := integer(r.PathValue("rank"), 0, 1, 200)
+		if err != nil {
+			return nil, err
+		}
+		return ack(s.Open(r.Context(), r.p, r.scope, r.PathValue("run"), int(rank)))
+	})
+	mountLibrary(route, s)
 	route("GET "+profilePath, 200, func(_ http.ResponseWriter, r request) (any, error) { return s.Profile(r.Context(), r.p, r.scope) })
 	route("GET "+profilePath+"/discovery", 200, func(_ http.ResponseWriter, r request) (any, error) {
 		return s.Discovery(r.Context(), r.p, r.scope)
