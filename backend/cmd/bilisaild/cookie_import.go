@@ -74,6 +74,14 @@ func (c *managedCookieImport) command(command, id string) {
 	}
 }
 
+func (c *managedCookieImport) cancelWindow() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.window != nil {
+		c.finish(c.window.id, cookieImportFailed)
+	}
+}
+
 // finish is always called while holding mu. A result from an older window may
 // arrive when a new window is already installed.
 func (c *managedCookieImport) finish(id string, result error) {
@@ -142,6 +150,9 @@ func (c *managedCookieImport) AcceptBilibiliCookie(ctx context.Context, scope ex
 	defer timer.Stop()
 	select {
 	case result := <-window.result:
+		if result != nil {
+			_, _ = fmt.Fprintf(c.out, "BILISAIL_COOKIE_WITHDRAWN %s\n", window.id)
+		}
 		return result
 	case <-timer.C:
 	case <-ctx.Done():

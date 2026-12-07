@@ -45,6 +45,10 @@ func run() error {
 	tlsCert := flag.String("tls-cert", os.Getenv("BILISAIL_TLS_CERT"), "TLS certificate for non-loopback listening")
 	tlsKey := flag.String("tls-key", os.Getenv("BILISAIL_TLS_KEY"), "TLS private key for non-loopback listening")
 	flag.Parse()
+	useManagedExtension := os.Getenv("BILISAIL_MANAGED_EXTENSION") == "1"
+	if useManagedExtension && (*listen != managedExtensionAddress || *tlsCert != "" || *tlsKey != "") {
+		return errors.New("managed extension requires HTTP on " + managedExtensionAddress)
+	}
 	if *dbPath == "" {
 		configDir, err := os.UserConfigDir()
 		if err != nil {
@@ -76,7 +80,7 @@ func run() error {
 	var extension *auth.Extension
 	var cookieImport *managedCookieImport
 	extensionOrigin := ""
-	if record := os.Getenv("BILISAIL_EXTENSION_DEVICE_RECORD"); record != "" {
+	if record := os.Getenv("BILISAIL_EXTENSION_DEVICE_RECORD"); record != "" && !useManagedExtension {
 		extensionSource := os.Getenv("BILISAIL_EXTENSION_SOURCE")
 		if !principal.AllowsSource(extensionSource) {
 			return errors.New("extension source is outside the API principal's source scope")
@@ -118,9 +122,20 @@ func run() error {
 	if err := registerProductRoutes(mux, store, authenticator, principal, time.Now(), extensionOptions); err != nil {
 		return fmt.Errorf("register product routes: %w", err)
 	}
+	handler := extension.WithCORS(mux)
+	var managed *managedExtension
+	if useManagedExtension {
+		if !principal.AllowsSource("bilibili") {
+			return errors.New("managed extension requires the bilibili source scope")
+		}
+		managed = newManagedExtension(serviceContext, store, authenticator, principal.ID, token, os.Stdout)
+		managed.register(mux)
+		handler = managed.withBridge(mux)
+		defer managed.close()
+	}
 	server := &http.Server{
 		Addr:              *listen,
-		Handler:           extension.WithCORS(mux),
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		IdleTimeout:       90 * time.Second,
@@ -153,14 +168,19 @@ func run() error {
 		scanner := bufio.NewScanner(os.Stdin)
 		for scanner.Scan() {
 			command, id, _ := strings.Cut(scanner.Text(), " ")
+			if command == "BILISAIL_SHUTDOWN" {
+				close(shutdownRequests)
+				return
+			}
+			if managed != nil {
+				managed.command(command, id)
+				continue
+			}
 			switch command {
 			case "BILISAIL_ACTIVATE_EXTENSION":
 				extension.Activate()
 			case "BILISAIL_DEACTIVATE_EXTENSION":
 				extension.Deactivate()
-			case "BILISAIL_SHUTDOWN":
-				close(shutdownRequests)
-				return
 			default:
 				cookieImport.command(command, id)
 			}
