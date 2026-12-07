@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
 import '../../../core/network/api_requests.dart';
+import '../../../core/platform/extension_pairing_config.dart';
 import '../../../core/presentation/app_foreground.dart';
 import '../../../core/platform/go_backend_process.dart';
 import '../../../core/presentation/workspace_activity.dart';
@@ -187,27 +188,51 @@ final class _BiliRecommendationPanelState
       final pairingStore = ref.read(biliExtensionPairingStoreProvider);
       final existing = await pairingStore.read();
       if (!mounted || !isCurrent()) return;
-      if (existing != null) {
-        final replace = await showDialog<bool>(
-          context: context,
-          builder: (dialogContext) => AlertDialog(
-            title: const Text('更换扩展密钥？'),
-            content: const Text('新密钥绑定当前 MID，并在重启后生效。当前配对会在重启前继续有效。'),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext, false),
-                child: const Text('取消'),
+      final form = GlobalKey<FormState>();
+      var input = '';
+      final extensionId = await showDialog<String>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(existing == null ? '连接 Chrome / Edge 扩展' : '更换扩展密钥'),
+          content: Form(
+            key: form,
+            child: TextFormField(
+              autofocus: true,
+              autocorrect: false,
+              decoration: const InputDecoration(
+                labelText: '扩展 ID',
+                helperText: '从浏览器的扩展管理页复制本地加载的扩展 ID',
+                helperMaxLines: 2,
               ),
-              FilledButton(
-                onPressed: () => Navigator.pop(dialogContext, true),
-                child: const Text('更换并重启'),
-              ),
-            ],
+              onChanged: (value) => input = value,
+              validator: (value) =>
+                  ExtensionPairingConfig.originForChromiumId(value ?? '') ==
+                      null
+                  ? '请输入 32 位 Chromium 扩展 ID'
+                  : null,
+            ),
           ),
-        );
-        if (!mounted || !isCurrent() || replace != true) return;
-      }
-      final generated = await pairingStore.generateForVerifiedMid(verifiedMid);
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (form.currentState?.validate() == true) {
+                  Navigator.pop(dialogContext, input.trim());
+                }
+              },
+              child: const Text('生成密钥'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || !isCurrent() || extensionId == null) return;
+      final generated = await pairingStore.generateForVerifiedMid(
+        verifiedMid,
+        extensionId: extensionId,
+      );
       if (!mounted || !isCurrent()) {
         await pairingStore.revokeIfCurrent(generated.configuration);
         return;
@@ -228,10 +253,6 @@ final class _BiliRecommendationPanelState
               const SizedBox(height: 12),
               const Text(
                 '重启 BiliSail，在哔帆推荐页查看本次后端地址，然后在扩展设置中填写该地址和端口并粘贴密钥。配对只连接搜索与行为流。',
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                '支持 Chrome/Edge 的已发布扩展 ID。Firefox 的 Origin 随浏览器 profile 改变，当前版本不支持。',
               ),
             ],
           ),
@@ -287,7 +308,9 @@ final class _BiliRecommendationPanelState
                       mainAxisAlignment: MainAxisAlignment.end,
                       children: [
                         IconButton(
-                          tooltip: '喜欢这条本机推荐',
+                          tooltip: item.feedback == 'like'
+                              ? '撤回喜欢'
+                              : '喜欢这条本机推荐',
                           onPressed: busy
                               ? null
                               : () => controller.submitFeedback(
@@ -299,7 +322,9 @@ final class _BiliRecommendationPanelState
                           selectedIcon: const Icon(Icons.thumb_up),
                         ),
                         IconButton(
-                          tooltip: '减少这类推荐',
+                          tooltip: item.feedback == 'dislike'
+                              ? '撤回减少推荐'
+                              : '减少这类推荐',
                           onPressed: busy
                               ? null
                               : () => controller.submitFeedback(
@@ -337,7 +362,9 @@ final class _BiliRecommendationPanelState
                             WorkspaceActivity.isActive(context) &&
                             ModalRoute.isCurrentOf(context) != false &&
                             info.visibleFraction >= 0.5) {
-                          unawaited(controller.recordImpression(item.rank));
+                          unawaited(
+                            controller.recordImpression(page.runId, item.rank),
+                          );
                         }
                       },
                 child: card,

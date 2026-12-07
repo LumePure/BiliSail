@@ -163,9 +163,9 @@ final class GoBiliRecommendationRepository
     required RequestCancellation cancellation,
   }) async {
     await _client.request(
-      'PUT',
+      kind.isEmpty ? 'DELETE' : 'PUT',
       '${_accountPath(account)}/recommendations/${Uri.encodeComponent(runId)}/feedback/$rank',
-      body: {'kind': kind},
+      body: kind.isEmpty ? null : {'kind': kind},
       cancellation: cancellation,
     );
   }

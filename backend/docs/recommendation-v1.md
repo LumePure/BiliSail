@@ -69,7 +69,7 @@ for pattern, handler := range recommendationapi.Routes(svc, authenticator) {
 
 ### 来源字段
 
-候选 `metadata` 可提供 `topic/category`、`topics/tags`、`creator`（也读 `authorName`）、`durationMs`。时效可提供 `validUntilMs`、`temporalState`（`expired/superseded`）、`temporalScope`、`temporalClass`、`temporalConfidence` 与 `temporalNextReviewAtMs`。标为 `hook` 的过时引子不阻断主体。对于高置信度 `breaking/current/versioned`，未显式提供复审时间时分别按 3／60／120 天判为需复审；没有准确发布时间的候选不用入库时间推断过期。适配器应只传已确认的时效状态和时间。
+候选 `metadata` 可提供 `topic/category`、`topics/tags`、`creator`（也读 `authorName`）、`durationMs`。缺少 `category` 时使用 BiliSail 已有的 `categoryName`。时效可提供 `validUntilMs`、`temporalState`（`expired/superseded`）、`temporalScope`、`temporalClass`、`temporalConfidence` 与 `temporalNextReviewAtMs`。标为 `hook` 的过时引子不阻断主体。对于高置信度 `breaking/current/versioned`，未显式提供复审时间时分别按 3／60／120 天判为需复审；没有准确发布时间的候选不用入库时间推断过期。适配器应只传已确认的时效状态和时间。
 
 来源行为消费 `watch.completed`、`watch.progress`、`like`、`favorite`、`follow`、`coin`、`comment`、`view`、`click`、`search`、`dislike`、`hide`，也支持 `interaction` 加 `metadata.action` 的规范化输入。直接 `feedback` 事件兼容 OpenBiliClaw 的 `metadata.feedback_type` 与本 API 的 `feedbackType`。值 `like`、`dislike`、`comment` 会归一为对应画像信号，`dismiss` 不写长期画像。对观看或附带播放时长的点击，请传 `watchSeconds/videoDurationSeconds`。已看至少 80% 才标为完成，否则至少 30 秒才记弱观看。搜索使用 `query` 或主题字段。
 

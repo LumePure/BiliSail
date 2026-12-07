@@ -223,6 +223,11 @@ function hasAllCookieNames(
 }
 
 declare const __OBC_BROWSER_TARGET__: string | undefined;
+declare const __OBC_BILISAIL_BUILD__: boolean | undefined;
+
+function isBiliSailBuild(): boolean {
+  return typeof __OBC_BILISAIL_BUILD__ !== "undefined" && __OBC_BILISAIL_BUILD__;
+}
 
 function isSafariBuild(): boolean {
   return typeof __OBC_BROWSER_TARGET__ !== "undefined" && __OBC_BROWSER_TARGET__ === "safari";
@@ -1012,6 +1017,7 @@ export function handleCookieSyncRuntimeEvent(
     }
     return true;
   }
+  if (isBiliSailBuild()) return false;
   if (eventType === "douyin_cookie_sync_requested") {
     void syncDouyinCookieToBackend("runtime-stream-request");
     return true;
@@ -1096,6 +1102,7 @@ function scheduleCookieSync(platform: CookieSyncPlatform, source: string): void 
  * onInstalled and onStartup.
  */
 export function startCookieSync(): void {
+  if (isBiliSailBuild()) return;
   const chromeApi = getChromeApi();
   if (!chromeApi?.cookies?.onChanged) {
     // Service worker without the cookies permission — silently no-op.
@@ -1227,6 +1234,7 @@ export function startCookieSync(): void {
  * handled here.
  */
 export function handleCookieSyncAlarm(alarmName: string): boolean {
+  if (isBiliSailBuild()) return false;
   if (alarmName === BILI_COOKIE_SYNC_ALARM) {
     getChromeApi()?.alarms?.clear?.(BILI_COOKIE_SYNC_ALARM);
     return true;

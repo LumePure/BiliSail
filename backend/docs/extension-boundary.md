@@ -42,4 +42,6 @@ BiliSail 负责登录、播放、账号操作和凭据持久化。扩展通过�
 
 [行为映射](../../lib/bilisail_source/source_event.dart)只收已有推荐卡曝光/点击、明确提交的搜索、已确认的播放进度，以及成功的用户互动；`eventType` 使用已注册的 `interaction`，`metadata.action` 依次使用 `exposure`、`click`、`search`、`watch_progress`／`watch_complete`、`like`／`favorite`／`coin`／`follow`／`comment`／`share`。互动必须等 BiliSail 原操作确认成功后才记，不在同步失败时重放原 B 站操作。事件批次使用 `POST /api/v1/sources/bilibili/accounts/{account}/events:batch`，负载为 `{idempotencyKey,items:[{platformEventId,candidateId,eventType:"interaction",occurredAtMs,metadata:{platformItemId,action,...}}]}`。`platformEventId` 与批次 `idempotencyKey` 必须随重试复用；相同 ID + 相同正文返回重复回执，ID 或批次 key 内容变化会冲突。`candidateId` 留空，或使用已为同账号写入的 `bilibili:<platformItemId>`；未登记候选会拒绝事件。生成及上报不得改变 BiliSail 播放、反馈或登录操作的状态，也不含 Cookie、访问 token 或任意 DOM 摘要。
 
-应用内「连接扩展」生成一次显示的设备密钥，安全存储保存摘要与账号绑定。App 子进程生成新的 `BILISAIL_EXTENSION_SESSION_EPOCH`，并保持扩展鉴权暂停，直到 Flutter 核验 B 站 MID、登记账号并通过标准输入发送 `BILISAIL_ACTIVATE_EXTENSION`。本次启动的端口显示在「哔帆推荐」页。换号会关闭旧的扩展服务，重启后的新会话只接受本次启动签发的 Bearer。
+在 `extension/` 执行 `npm ci` 和 `npm run build`。用 Chrome 或 Edge 的扩展管理页加载包含 `manifest.json` 的整个 `extension/` 目录，复制实际扩展 ID。在「哔帆推荐 → 连接扩展」粘贴该 ID，生成并复制设备密钥。重启 BiliSail，在扩展设置填写「哔帆推荐」页显示的后端地址及端口，再使用设备密钥配对。每次启动的端口显示在页面上。
+
+系统安全存储保存摘要、精确扩展 Origin 和账号绑定。Go 子进程保持扩展鉴权暂停，直到 Flutter 核验 B 站 MID、登记账号并通过标准输入发送 `BILISAIL_ACTIVATE_EXTENSION`。换号会关闭旧扩展服务。每次启动使用新的 `BILISAIL_EXTENSION_SESSION_EPOCH`。BiliSail 扩展构建关闭其他站点的后台 Cookie 和登录态同步。

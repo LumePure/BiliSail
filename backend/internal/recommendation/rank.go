@@ -70,6 +70,9 @@ func metadata(raw json.RawMessage) contentMetadata {
 			_ = json.Unmarshal(raw, field.dst)
 		}
 	}
+	if m.Category == "" {
+		_ = json.Unmarshal(fields["categoryName"], &m.Category)
+	}
 	if m.FeedbackType == "" {
 		m.FeedbackType = strings.ToLower(strings.TrimSpace(m.LegacyFeedbackType))
 	}

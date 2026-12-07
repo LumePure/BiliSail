@@ -3,18 +3,38 @@ import 'package:bilisail/core/storage/credential_store.dart';
 import 'package:bilisail/features/bili_recommendation/data/bili_extension_pairing_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+const _extensionId = 'abcdefghijklmnopabcdefghijklmnop';
+
 void main() {
+  test('restores the exact Origin of a locally loaded Chromium extension', () {
+    final config = ExtensionPairingConfig.fromJson({
+      'version': 1,
+      'deviceRecord': '0123456789ab:${List.filled(64, 'a').join()}',
+      'origin': 'chrome-extension://$_extensionId',
+      'sourceId': 'bilibili',
+      'accountId': 'bilibili-42',
+      'platformAccountId': '42',
+    });
+    expect(config?.origin, 'chrome-extension://$_extensionId');
+  });
+
   test(
     'Chrome pairing stores only a digest bound to the verified MID',
     () async {
       final credentials = _MemoryCredentials();
       final store = BiliExtensionPairingStore(credentials);
-      final generated = await store.generateForVerifiedMid('42');
+      final generated = await store.generateForVerifiedMid(
+        '42',
+        extensionId: _extensionId,
+      );
       final restored = await store.read();
 
       expect(generated.oneTimeKey, startsWith('obc_ext_'));
       expect(generated.configuration.accountId, 'bilibili-42');
-      expect(generated.configuration.origin, bilibiliChromeExtensionOrigin);
+      expect(
+        generated.configuration.origin,
+        'chrome-extension://$_extensionId',
+      );
       expect(restored?.deviceRecord, generated.configuration.deviceRecord);
       expect(
         credentials.value,
@@ -41,8 +61,14 @@ void main() {
   test('stale account completion cannot revoke a newer pairing', () async {
     final credentials = _MemoryCredentials();
     final store = BiliExtensionPairingStore(credentials);
-    final oldPairing = await store.generateForVerifiedMid('42');
-    final newPairing = await store.generateForVerifiedMid('43');
+    final oldPairing = await store.generateForVerifiedMid(
+      '42',
+      extensionId: _extensionId,
+    );
+    final newPairing = await store.generateForVerifiedMid(
+      '43',
+      extensionId: _extensionId,
+    );
 
     expect(await store.revokeIfCurrent(oldPairing.configuration), isFalse);
     expect((await store.read())?.accountId, 'bilibili-43');

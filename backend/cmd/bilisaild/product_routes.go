@@ -45,14 +45,12 @@ func registerProductRoutes(
 }
 
 func registerLegacyExtensionBridge(mux *http.ServeMux, options *extensionbridge.Options) error {
-	if options == nil ||
-		options.Pairing == nil ||
-		options.Repository == nil ||
-		options.Origin == "" ||
-		options.CookieHandoff == nil ||
-		options.CookieRequests == nil {
+	if options == nil {
 		return nil
 	}
+	if err := extensionbridge.RegisterRoutes(mux, *options); err != nil {
+		return err
+	}
 	options.Pairing.Register(mux)
-	return extensionbridge.RegisterRoutes(mux, *options)
+	return nil
 }

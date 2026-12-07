@@ -176,6 +176,7 @@ for (const target of entrypoints) {
     define: {
       __OBC_ASSET_PREFIX__: JSON.stringify(isFirefox || isSafari ? "" : "dist/"),
       __OBC_BROWSER_TARGET__: JSON.stringify(targetName),
+      __OBC_BILISAIL_BUILD__: "true",
     },
     // Safari-only `browser` → `chrome` shim (see above). `banner` is undefined
     // for Chrome/Firefox so those bundles remain unchanged.

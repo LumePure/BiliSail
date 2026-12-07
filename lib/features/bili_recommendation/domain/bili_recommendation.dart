@@ -269,6 +269,7 @@ abstract interface class BiliRecommendationRepository {
     required RequestCancellation cancellation,
   });
 
+  /// An empty kind withdraws the current feedback for this rank.
   Future<void> submitFeedback({
     required BiliSailAccount account,
     required String runId,

@@ -1237,6 +1237,22 @@ test("cookieDomainMatchesSite accepts bare, dotted, and subdomain cookie domains
   assert.equal(cookieDomainMatchesSite("www.weibo.cn", "weibo.cn"), true);
 });
 
+test("the BiliSail build leaves other sites' login state in the browser", async (t) => {
+  const buildGlobals = globalThis as typeof globalThis & { __OBC_BILISAIL_BUILD__?: boolean };
+  buildGlobals.__OBC_BILISAIL_BUILD__ = true;
+  t.after(() => { delete buildGlobals.__OBC_BILISAIL_BUILD__; });
+  const { startCookieSync, handleCookieSyncAlarm, handleCookieSyncRuntimeEvent } = await importCookieSync();
+  const { cookieQueries, listeners, alarms } = installChromeMock([
+    { name: "auth_token", value: "fixture", domain: ".x.com" },
+  ]);
+  startCookieSync();
+  assert.equal(handleCookieSyncAlarm("openbiliclaw-cookie-sync-x"), false);
+  assert.equal(handleCookieSyncRuntimeEvent({ type: "x_cookie_sync_requested" }, true), false);
+  assert.deepEqual(cookieQueries, []);
+  assert.deepEqual(listeners, []);
+  assert.deepEqual(alarms, []);
+});
+
 test("Safari Bilibili pairing does not read cookies", async (t) => {
   const buildGlobals = globalThis as typeof globalThis & { __OBC_BROWSER_TARGET__?: string };
   buildGlobals.__OBC_BROWSER_TARGET__ = "safari";

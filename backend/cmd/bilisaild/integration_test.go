@@ -25,7 +25,7 @@ func TestRegisteredProductRoutesRunBilibiliCandidatesThroughRecommendations(t *t
 	}
 	t.Cleanup(func() { _ = store.Close() })
 
-	principal := sourceapi.Principal{ID: "local-app", AllowedSources: []string{"bilibili"}}
+	principal := sourceapi.Principal{ID: "local-app", AllowedSources: []string{"bilibili"}, RecommendationProfile: true}
 	const token = "0123456789abcdef0123456789abcdef"
 	authenticator, err := auth.NewStaticTokenAuthenticator(token, principal)
 	if err != nil {
@@ -74,7 +74,7 @@ func TestRegisteredProductRoutesRunBilibiliCandidatesThroughRecommendations(t *t
 	requestJSON(t, mux, token, http.MethodGet, "/api/v1/recommendation-features", "", http.StatusOK)
 }
 
-func TestProductRoutesKeepLegacyBridgeClosedWithoutCookieHandoff(t *testing.T) {
+func TestPairedExtensionIngestsEventsWithoutCookieHandoff(t *testing.T) {
 	store, err := sqlite.Open(filepath.Join(t.TempDir(), "runtime.sqlite"))
 	if err != nil {
 		t.Fatal(err)
@@ -94,6 +94,7 @@ func TestProductRoutesKeepLegacyBridgeClosedWithoutCookieHandoff(t *testing.T) {
 	pairing, err := auth.NewExtension(auth.ExtensionConfig{
 		Record: "0123456789ab:" + hex.EncodeToString(digest[:]),
 		Origin: origin, PrincipalID: principal.ID, SourceID: "bilibili", AccountID: "bilibili-42",
+		RequireActivation: true,
 	}, token, time.Now)
 	if err != nil {
 		t.Fatal(err)
@@ -106,16 +107,40 @@ func TestProductRoutesKeepLegacyBridgeClosedWithoutCookieHandoff(t *testing.T) {
 	}
 	accountPath := "/api/v1/sources/bilibili/accounts/bilibili-42"
 	requestJSON(t, mux, token, http.MethodPut, accountPath, `{"platformAccountId":"42"}`, http.StatusOK)
-	for _, route := range []struct {
-		method string
-		path   string
-	}{{http.MethodPost, "/api/auth/extension-token"}, {http.MethodGet, "/api/sources/bili/next-task"}, {http.MethodGet, "/api/events"}, {http.MethodGet, "/api/bilibili/cookie"}, {http.MethodPost, "/api/bilibili/cookie"}, {http.MethodGet, "/api/runtime-stream"}} {
+	send := func(method, path, origin, bearer, body string, want int) []byte {
+		t.Helper()
+		request := httptest.NewRequest(method, path, strings.NewReader(body))
+		request.RemoteAddr = "127.0.0.1:41000"
+		request.Header.Set("Origin", origin)
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Authorization", "Bearer "+bearer)
+		request.Header.Set("X-Bili-Account-MID", "42")
+		request.Header.Set("X-Bili-Session-Epoch", "1")
 		response := httptest.NewRecorder()
-		mux.ServeHTTP(response, httptest.NewRequest(route.method, route.path, nil))
-		if response.Code != http.StatusNotFound {
-			t.Errorf("legacy route %s %s returned %d without safe cookie handoff", route.method, route.path, response.Code)
+		pairing.WithCORS(mux).ServeHTTP(response, request)
+		if response.Code != want {
+			t.Fatalf("%s %s: got %d, want %d", method, path, response.Code, want)
 		}
+		return response.Body.Bytes()
 	}
+	const exchangePath = "/api/auth/extension-token"
+	pairBody := `{"key":"obc_ext_` + keyID + "." + secret + `"}`
+	send(http.MethodPost, exchangePath, origin, "", pairBody, http.StatusForbidden)
+	pairing.Activate()
+	send(http.MethodPost, exchangePath, "chrome-extension://abcdefghijklmnopabcdefghijklmnop", "", pairBody, http.StatusForbidden)
+	var paired struct{ Token string }
+	if err := json.Unmarshal(send(http.MethodPost, exchangePath, origin, "", pairBody, http.StatusOK), &paired); err != nil || paired.Token == "" {
+		t.Fatal("extension exchange did not return a bearer")
+	}
+	send(http.MethodPost, "/api/bilibili/session", origin, paired.Token, "", http.StatusNoContent)
+	send(http.MethodGet, "/api/bilibili/cookie", origin, paired.Token, "", http.StatusServiceUnavailable)
+	send(http.MethodGet, "/api/sources/bili/next-task", origin, paired.Token, "", http.StatusNoContent)
+	body := `{"events":[{"event_id":"fixture-like","source_platform":"bilibili","type":"like","timestamp":1730000000123,"metadata":{"content_id":"BV1AbCdEfGhJ"}}]}`
+	var receipt struct{ Accepted int }
+	if err := json.Unmarshal(send(http.MethodPost, "/api/events", origin, paired.Token, body, http.StatusOK), &receipt); err != nil || receipt.Accepted != 1 {
+		t.Fatal("the browser event was not accepted")
+	}
+	requestJSON(t, mux, paired.Token, http.MethodGet, accountPath+"/profile", "", http.StatusUnauthorized)
 }
 
 func requestJSON(t *testing.T, handler http.Handler, token, method, path, body string, wantStatus int) []byte {

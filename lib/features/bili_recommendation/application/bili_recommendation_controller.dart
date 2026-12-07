@@ -184,6 +184,8 @@ final class BiliRecommendationController
         page: page,
         clearPage: page == null,
         loadingRun: false,
+        loadingMore: false,
+        submittingRanks: const {},
         reportedRanks: const {},
         clearError: true,
         emptyMessage: page == null ? '当前账号没有可用于本机排序的视频候选。' : null,
@@ -390,12 +392,13 @@ final class BiliRecommendationController
     }
   }
 
-  Future<void> recordImpression(int rank) async {
+  Future<void> recordImpression(String runId, int rank) async {
     final account = _currentAccount();
     final page = state.page;
     if (rank < 1 ||
         account == null ||
         page == null ||
+        page.runId != runId ||
         state.accountId != account.accountId ||
         state.reportedRanks.contains(rank)) {
       return;
@@ -494,11 +497,14 @@ final class BiliRecommendationController
               cancellation: cancellation,
             ),
       );
-      if (_isCurrent(account) && state.page?.runId == currentPage.runId) {
+      final latest = state.page;
+      if (_isCurrent(account) &&
+          latest != null &&
+          latest.runId == currentPage.runId) {
         state = state.copyWith(
           page: BiliRecommendationPage(
             runId: currentPage.runId,
-            items: [...currentPage.items, ...nextPage.items],
+            items: [...latest.items, ...nextPage.items],
             nextCursor: nextPage.nextCursor,
           ),
           loadingMore: false,
@@ -508,7 +514,7 @@ final class BiliRecommendationController
     } on _AccountOperationCancelled {
       _clearCancelledAccount(account);
     } on Object catch (error) {
-      if (_isCurrent(account)) {
+      if (_isCurrent(account) && state.page?.runId == currentPage.runId) {
         state = state.copyWith(
           loadingMore: false,
           errorMessage: _message(error),
@@ -527,50 +533,49 @@ final class BiliRecommendationController
         state.accountId != account.accountId) {
       return;
     }
+    final item = page.items.where((item) => item.rank == rank).firstOrNull;
+    if (item == null || (kind == 'click' && item.feedback.isNotEmpty)) return;
+    final feedback = item.feedback == kind ? '' : kind;
     state = state.copyWith(
       submittingRanks: {...state.submittingRanks, rank},
       clearError: true,
     );
     try {
-      final updatedProfile = await _withCurrentAccount(account, (
-        cancellation,
-      ) async {
-        final repository = ref.read(biliRecommendationRepositoryProvider);
-        await repository.submitFeedback(
-          account: account,
-          runId: page.runId,
-          rank: rank,
-          kind: kind,
-          cancellation: cancellation,
-        );
-        return repository.loadProfile(
-          account: account,
-          cancellation: cancellation,
-        );
-      });
-      if (_isCurrent(account) && state.page?.runId == page.runId) {
-        final updated = [
-          for (final item in page.items)
-            if (item.rank == rank) item.withFeedback(kind) else item,
-        ];
+      await _withCurrentAccount(
+        account,
+        (cancellation) => ref
+            .read(biliRecommendationRepositoryProvider)
+            .submitFeedback(
+              account: account,
+              runId: page.runId,
+              rank: rank,
+              kind: feedback,
+              cancellation: cancellation,
+            ),
+      );
+      final latest = state.page;
+      if (_isCurrent(account) && latest != null && latest.runId == page.runId) {
         state = state.copyWith(
           page: BiliRecommendationPage(
             runId: page.runId,
-            items: updated,
-            nextCursor: page.nextCursor,
+            items: [
+              for (final item in latest.items)
+                if (item.rank == rank) item.withFeedback(feedback) else item,
+            ],
+            nextCursor: latest.nextCursor,
           ),
-          profile: updatedProfile,
           clearError: true,
         );
+        await loadProfile(refresh: true);
       }
     } on _AccountOperationCancelled {
       _clearCancelledAccount(account);
     } on Object catch (error) {
-      if (_isCurrent(account)) {
+      if (_isCurrent(account) && state.page?.runId == page.runId) {
         state = state.copyWith(errorMessage: _message(error));
       }
     } finally {
-      if (_isCurrent(account)) {
+      if (_isCurrent(account) && state.page?.runId == page.runId) {
         state = state.copyWith(
           submittingRanks: {...state.submittingRanks}..remove(rank),
         );

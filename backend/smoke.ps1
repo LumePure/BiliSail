@@ -95,7 +95,7 @@ try {
     )) {
         $legacyRoute = Invoke-WebRequest -Uri "$baseURL$($route.Path)" -Method $route.Method -NoProxy -SkipHttpErrorCheck
         if ($legacyRoute.StatusCode -ne 404) {
-            throw "The legacy extension route $($route.Method) $($route.Path) must stay closed without an app handoff window"
+            throw "The extension route $($route.Method) $($route.Path) must stay closed without pairing configured"
         }
     }
     $null = Invoke-Source 'PUT' '/api/v1/sources/demo/capabilities' 200 $sample.capabilities
@@ -116,7 +116,7 @@ try {
             visibility = 'public'
             url = 'https://www.bilibili.com/video/BV1xx411c7mD'
             title = 'BiliSail smoke video'
-            metadata = @{ authorName = 'UP'; durationMs = 60000 }
+            metadata = @{ authorName = 'UP'; durationMs = 60000; categoryName = 'woodwork' }
         })
     }
     if ($biliCandidates.data.acceptedCount -ne 1) {
@@ -127,6 +127,13 @@ try {
     if ($biliPage.data.items.Count -ne 1 -or
         $biliPage.data.items[0].candidate.candidateId -ne 'bilibili:BV1xx411c7mD') {
         throw 'The integrated recommendation route did not return the Bilibili candidate'
+    }
+    $runPath = "$biliAccount/recommendations/$($biliRun.data.id)"
+    $null = Invoke-Source 'POST' "$runPath/impressions" 200 @{ ranks = @(1) }
+    $null = Invoke-Source 'PUT' "$runPath/feedback/1" 200 @{ kind = 'like' }
+    $profile = Invoke-Source 'GET' "$biliAccount/profile" 200
+    if ($profile.data.interests.name -notcontains 'woodwork') {
+        throw 'The confirmed recommendation feedback did not reach the profile'
     }
 
     $created = Invoke-Source 'POST' "$scope/tasks" 202 $sample.task
@@ -148,6 +155,40 @@ try {
 
     $second, $log, $stdout = Start-ServiceInstance 'restart'
     $baseURL = Get-ReadyURL $second $log $stdout
+    $profile = Invoke-Source 'GET' "$biliAccount/profile" 200
+    if ($profile.data.interests.name -notcontains 'woodwork') {
+        throw 'The profile did not retain the feedback after restart'
+    }
+    $null = Invoke-Source 'POST' "$biliAccount/candidates:batch" 200 @{
+        idempotencyKey = 'bili-smoke-next-candidates'
+        items = @(
+            @{
+                platformItemId = 'BV1AbCdEfGhJ'
+                kind = 'video'
+                title = 'Another video'
+                url = 'https://www.bilibili.com/video/BV1AbCdEfGhJ'
+                metadata = @{ categoryName = 'games'; durationMs = 60000 }
+            },
+            @{
+                platformItemId = 'BV1qq411c7mD'
+                kind = 'video'
+                title = 'Another woodwork video'
+                url = 'https://www.bilibili.com/video/BV1qq411c7mD'
+                metadata = @{ categoryName = 'woodwork'; durationMs = 60000 }
+            }
+        )
+    }
+    $nextRun = Invoke-Source 'POST' "$biliAccount/recommendations" 201 @{ idempotencyKey = 'bili-smoke-next-run' }
+    $nextPage = Invoke-Source 'GET' "$biliAccount/recommendations/$($nextRun.data.id)?limit=20" 200
+    if ($nextPage.data.items[0].candidate.candidateId -ne 'bilibili:BV1qq411c7mD' -or
+        $nextPage.data.items[0].reasons.code -notcontains 'interest') {
+        throw 'The next run did not surface a new video from the learned topic'
+    }
+    $null = Invoke-Source 'DELETE' "$runPath/feedback/1" 200
+    $profile = Invoke-Source 'GET' "$biliAccount/profile" 200
+    if ($profile.data.interests.name -contains 'woodwork') {
+        throw 'Withdrawing feedback did not remove its profile influence'
+    }
     $account = Invoke-Source 'GET' $scope 200
     $replay = Invoke-Source 'POST' "$($scope)/candidates:batch" 200 $sample.candidates
     $events = Invoke-Source 'GET' "$scope/events" 200
@@ -172,7 +213,7 @@ try {
     if ($task.data.status -ne 'succeeded' -or $task.data.result.found -ne 1) {
         throw 'The current attempt did not commit its result'
     }
-    Write-Output 'PASS local HTTP: health, bearer, Bilibili capabilities/recommendations, closed cookie bridge, no web page, SQLite restart, receipts, renewed and expired lease, and stale result'
+    Write-Output 'PASS local HTTP: recommendations, exposure, feedback, profile persistence, next-run ranking, withdrawal, and source lease recovery'
     Write-Output "Logs and isolated database: $workspace"
 } finally {
     foreach ($process in @($first, $second)) {

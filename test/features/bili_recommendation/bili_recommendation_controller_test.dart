@@ -11,6 +11,64 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('opening a liked video preserves its feedback and a second like withdraws it', () async {
+    final session = _SessionPort();
+    final repository = _RecommendationRepository(
+      Completer<BiliRecommendationPage>()..complete(
+        BiliRecommendationPage(
+          runId: 'run',
+          items: [
+            BiliRecommendationItem(
+              rank: 1,
+              candidateId: 'bilibili:BV1xx411c7mD',
+              platformItemId: 'BV1xx411c7mD',
+              kind: 'video',
+              title: 'candidate',
+              url: 'https://www.bilibili.com/video/BV1xx411c7mD',
+              metadata: const {},
+              reasonCodes: const [],
+              feedback: 'like',
+            ),
+          ],
+        ),
+      ),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        verifiedBiliMidProvider.overrideWithValue('42'),
+        biliRecommendationRepositoryProvider.overrideWithValue(repository),
+        biliRecommendationSessionProvider.overrideWithValue(session),
+        biliSailDataAdapterFactoryProvider.overrideWithValue(
+          (account) => BiliSailDataAdapter(
+            account: account,
+            feed: _FeedRepository(),
+            currentSessionScope: () => session.accountScope,
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    addTearDown(session.close);
+    final controller = container.read(
+      biliRecommendationControllerProvider.notifier,
+    );
+    await controller.createRun();
+
+    await controller.submitFeedback(1, 'click');
+    expect(repository.feedback, isEmpty);
+    await controller.submitFeedback(1, 'like');
+    expect(repository.feedback, ['']);
+    expect(
+      container
+          .read(biliRecommendationControllerProvider)
+          .page!
+          .items
+          .single
+          .feedback,
+      isEmpty,
+    );
+  });
+
   test('a session epoch change cancels source sync and clears the stale busy state', () async {
     final session = _SessionPort();
     final completion = Completer<BiliRecommendationPage>();
@@ -119,6 +177,7 @@ final class _RecommendationRepository implements BiliRecommendationRepository {
 
   final Completer<BiliRecommendationPage> completion;
   RequestCancellation? cancellation;
+  final feedback = <String>[];
 
   @override
   Future<BiliRecommendationPage> createRun({
@@ -164,7 +223,7 @@ final class _RecommendationRepository implements BiliRecommendationRepository {
   Future<BiliRecommendationProfile> loadProfile({
     required BiliSailAccount account,
     required RequestCancellation cancellation,
-  }) => throw UnimplementedError();
+  }) async => BiliRecommendationProfile();
 
   @override
   Future<BiliRecommendationProfile> correctTopic({
@@ -209,5 +268,5 @@ final class _RecommendationRepository implements BiliRecommendationRepository {
     required int rank,
     required String kind,
     required RequestCancellation cancellation,
-  }) => throw UnimplementedError();
+  }) async => feedback.add(kind);
 }

@@ -404,6 +404,12 @@ jobs:
           cache: ${{ needs.prepare.outputs.cache-write == 'true' }}
           msystem: ${{ steps.mux-cache.outputs.msystem }}
           install: ${{ steps.mux-cache.outputs.install }}
+      - name: Set up Go for the bundled backend
+        if: matrix.target != 'ios-arm64'
+        uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
+        with:
+          go-version-file: backend/go.mod
+          cache: false
       - name: Build and package preview
         id: package
         timeout-minutes: ${{ startsWith(matrix.target, 'macos-') && 30 || 90 }}

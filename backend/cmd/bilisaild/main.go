@@ -66,7 +66,10 @@ func run() error {
 	if token == "" {
 		return errors.New("BILISAIL_API_TOKEN is required; run bilisaild token to generate one")
 	}
-	authenticator, err := auth.NewStaticTokenAuthenticator(token, sourceapi.Principal{ID: principalID, AllowedSources: allowedSources})
+	principal := sourceapi.Principal{
+		ID: principalID, AllowedSources: allowedSources, RecommendationProfile: true,
+	}
+	authenticator, err := auth.NewStaticTokenAuthenticator(token, principal)
 	if err != nil {
 		return fmt.Errorf("configure API authentication: %w", err)
 	}
@@ -74,7 +77,6 @@ func run() error {
 	extensionOrigin := ""
 	if record := os.Getenv("BILISAIL_EXTENSION_DEVICE_RECORD"); record != "" {
 		extensionSource := os.Getenv("BILISAIL_EXTENSION_SOURCE")
-		principal := sourceapi.Principal{ID: principalID, AllowedSources: allowedSources}
 		if !principal.AllowsSource(extensionSource) {
 			return errors.New("extension source is outside the API principal's source scope")
 		}
@@ -104,7 +106,6 @@ func run() error {
 			Pairing: extension, Repository: store, Origin: extensionOrigin, Context: serviceContext,
 		}
 	}
-	principal := sourceapi.Principal{ID: principalID, AllowedSources: allowedSources}
 	if err := registerProductRoutes(mux, store, authenticator, principal, time.Now(), extensionOptions); err != nil {
 		return fmt.Errorf("register product routes: %w", err)
 	}

@@ -31,16 +31,19 @@ final class BiliExtensionPairingStore {
   }
 
   Future<GeneratedBiliExtensionPairing> generateForVerifiedMid(
-    String verifiedMid,
-  ) => _serialize(() async {
+    String verifiedMid, {
+    required String extensionId,
+  }) => _serialize(() async {
     final account = BiliSailAccount.fromVerifiedMid(verifiedMid);
+    final origin = ExtensionPairingConfig.originForChromiumId(extensionId);
+    if (origin == null) throw const FormatException('Invalid extension ID.');
     final random = Random.secure();
     final keyId = _randomHex(random, 6);
     final secret = _randomHex(random, 32);
     final digest = sha256.convert(utf8.encode(secret)).toString();
     final configuration = ExtensionPairingConfig(
       deviceRecord: '$keyId:$digest',
-      origin: bilibiliChromeExtensionOrigin,
+      origin: origin,
       sourceId: bilisailSourceId,
       accountId: account.accountId,
       platformAccountId: account.platformAccountId,
