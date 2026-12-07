@@ -17,6 +17,7 @@ import '../../../shared/ui/video_card.dart';
 import '../../../shared/ui/workspace_link.dart';
 import '../application/bili_recommendation_controller.dart';
 import '../domain/bili_recommendation.dart';
+import 'bili_recommendation_library.dart';
 
 final class BiliRecommendationPanel extends ConsumerStatefulWidget {
   const BiliRecommendationPanel({
@@ -73,27 +74,38 @@ final class _BiliRecommendationPanelState
     return Column(
       children: [
         ContentSectionTabs<String>(
-          entries: const [('recommendations', '本机推荐'), ('profile', '兴趣画像')],
+          entries: const [
+            ('recommendations', '本机推荐'),
+            ('profile', '兴趣画像'),
+            ('library', '内容库'),
+          ],
           value: _section,
           scrollKey: const ValueKey('bili-recommendation-sections'),
           onSelected: _selectSection,
         ),
         Expanded(
-          child: _section == 'profile'
-              ? _buildProfile(
-                  context,
-                  processStatus,
-                  state,
-                  signedIn,
-                  accountId,
-                )
-              : _buildRecommendations(
-                  context,
-                  processStatus,
-                  state,
-                  signedIn,
-                  accountId,
-                ),
+          child: switch (_section) {
+            'profile' => _buildProfile(
+              context,
+              processStatus,
+              state,
+              signedIn,
+              accountId,
+            ),
+            'library' =>
+              !signedIn
+                  ? _signInPrompt()
+                  : !processStatus.isReady
+                  ? _backendBlocked(processStatus)
+                  : BiliRecommendationLibrary(key: ValueKey(accountId)),
+            _ => _buildRecommendations(
+              context,
+              processStatus,
+              state,
+              signedIn,
+              accountId,
+            ),
+          },
         ),
       ],
     );
@@ -316,9 +328,14 @@ final class _BiliRecommendationPanelState
                   _recommendationCard(context, item, controller),
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
+                    child: Wrap(
+                      alignment: WrapAlignment.end,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
+                        BiliLocalSaveButton(
+                          item,
+                          key: ValueKey(('local-save', item.candidateId)),
+                        ),
                         IconButton(
                           tooltip: item.feedback == 'like'
                               ? '撤回喜欢'

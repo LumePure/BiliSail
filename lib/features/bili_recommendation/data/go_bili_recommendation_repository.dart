@@ -174,6 +174,107 @@ final class GoBiliRecommendationRepository
   }
 
   @override
+  Future<void> recordOpen({
+    required BiliSailAccount account,
+    required String runId,
+    required int rank,
+    required RequestCancellation cancellation,
+  }) async {
+    await _client.request(
+      'POST',
+      '${_accountPath(account)}/recommendations/${Uri.encodeComponent(runId)}/opens/$rank',
+      cancellation: cancellation,
+    );
+  }
+
+  @override
+  Future<BiliLibraryPage> loadLibrary({
+    required BiliSailAccount account,
+    required BiliLibrarySection section,
+    required RequestCancellation cancellation,
+    String? before,
+  }) async {
+    await ensureAccount(account: account, cancellation: cancellation);
+    final result = await _client.request(
+      'GET',
+      Uri(
+        path: '${_accountPath(account)}/recommendation-library/${section.path}',
+        queryParameters: {'limit': '24', 'before': ?before},
+      ).toString(),
+      cancellation: cancellation,
+    );
+    final items = result['items'];
+    if (items is! List<Object?>) {
+      throw const GoBackendApiException(
+        statusCode: 502,
+        code: 'invalid_library_page',
+        message: '本机推荐服务返回了无效的内容库',
+      );
+    }
+    return BiliLibraryPage([
+      for (final raw in items)
+        _readLibraryItem(_objectMap(raw, 'library item')),
+    ], _string(result['nextCursor']));
+  }
+
+  @override
+  Future<BiliLibraryItem> changeSaved({
+    required BiliSailAccount account,
+    required BiliLibrarySection collection,
+    required String candidateId,
+    required bool remove,
+    required RequestCancellation cancellation,
+  }) async => _readLibraryItem(
+    await _client.request(
+      remove ? 'DELETE' : 'PUT',
+      _libraryItemPath(account, collection, candidateId),
+      cancellation: cancellation,
+    ),
+  );
+
+  @override
+  Future<BiliLibraryItem> recordNativeSave({
+    required BiliSailAccount account,
+    required BiliLibrarySection collection,
+    required String candidateId,
+    required bool remove,
+    required String status,
+    required RequestCancellation cancellation,
+  }) async => _readLibraryItem(
+    await _client.request(
+      'PATCH',
+      _libraryItemPath(account, collection, candidateId),
+      body: {'nativeAction': remove ? 'remove' : 'add', 'nativeStatus': status},
+      cancellation: cancellation,
+    ),
+  );
+
+  static String _libraryItemPath(
+    BiliSailAccount account,
+    BiliLibrarySection section,
+    String id,
+  ) =>
+      '${_accountPath(account)}/recommendation-library/${section.path}/${Uri.encodeComponent(id)}';
+
+  BiliLibraryItem _readLibraryItem(Map<String, Object?> raw) {
+    final collection = switch (raw['collection']) {
+      'favorite' => BiliLibrarySection.favorite,
+      'watch-later' => BiliLibrarySection.watchLater,
+      _ => null,
+    };
+    final content = _readItem(raw, saved: collection != null);
+    final time = raw['removedAtMs'] ?? raw['savedAtMs'] ?? raw['atMs'];
+    return BiliLibraryItem(
+      content: content,
+      occurredAt: DateTime.fromMillisecondsSinceEpoch(_integer(time, 'time')),
+      collection: collection,
+      runId: _string(raw['runId']),
+      nativeAction: _string(raw['nativeAction']) ?? '',
+      nativeStatus: _string(raw['nativeStatus']) ?? '',
+    );
+  }
+
+  @override
   Future<void> submitFeedback({
     required BiliSailAccount account,
     required String runId,
@@ -316,7 +417,10 @@ final class GoBiliRecommendationRepository
     );
   }
 
-  BiliRecommendationItem _readItem(Map<String, Object?> raw) {
+  BiliRecommendationItem _readItem(
+    Map<String, Object?> raw, {
+    bool saved = false,
+  }) {
     final candidate = _objectMap(raw['candidate'], 'candidate');
     final metadata = _optionalObjectMap(candidate['metadata'], 'metadata');
     final kind = _requiredString(candidate['kind'], 'candidate.kind');
@@ -352,7 +456,7 @@ final class GoBiliRecommendationRepository
     final description = candidate['description'];
     final feedback = raw['feedback'];
     return BiliRecommendationItem(
-      rank: _integer(raw['rank'], 'rank'),
+      rank: saved ? 0 : _integer(raw['rank'], 'rank'),
       candidateId: _requiredString(
         candidate['candidateId'],
         'candidate.candidateId',
@@ -393,7 +497,7 @@ final class GoBiliRecommendationRepository
       author: _string(metadata['authorName']) ?? '未知 UP 主',
       duration: Duration(
         milliseconds: _requiredNonNegativeInteger(
-          metadata['durationMs'],
+          metadata['durationMs'] ?? 0,
           'durationMs',
         ),
       ),

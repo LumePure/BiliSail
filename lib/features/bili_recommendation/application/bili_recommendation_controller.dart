@@ -613,8 +613,10 @@ final class BiliRecommendationController
   }
 
   Future<void> submitFeedback(int rank, String kind) async {
-    if (rank < 1 || !const {'like', 'dislike', 'click'}.contains(kind)) return;
-    if (state.submittingRanks.contains(rank)) return;
+    if (rank < 1 || !const {'like', 'dislike', 'click'}.contains(kind)) {
+      return;
+    }
+    if (kind != 'click' && state.submittingRanks.contains(rank)) return;
     final account = _currentAccount();
     final page = state.page;
     if (account == null ||
@@ -623,7 +625,31 @@ final class BiliRecommendationController
       return;
     }
     final item = page.items.where((item) => item.rank == rank).firstOrNull;
-    if (item == null || (kind == 'click' && item.feedback.isNotEmpty)) return;
+    if (item == null) return;
+    if (kind == 'click') {
+      try {
+        await _withCurrentAccount(
+          account,
+          (cancellation) => ref
+              .read(biliRecommendationRepositoryProvider)
+              .recordOpen(
+                account: account,
+                runId: page.runId,
+                rank: rank,
+                cancellation: cancellation,
+              ),
+        );
+      } on _AccountOperationCancelled {
+        return;
+      } on Exception catch (error) {
+        if (ref.mounted &&
+            _isCurrent(account) &&
+            state.page?.runId == page.runId) {
+          state = state.copyWith(errorMessage: _message(error));
+        }
+      }
+      return;
+    }
     final feedback = item.feedback == kind ? '' : kind;
     state = state.copyWith(
       submittingRanks: {...state.submittingRanks, rank},

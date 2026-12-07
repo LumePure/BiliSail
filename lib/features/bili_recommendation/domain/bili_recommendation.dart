@@ -57,6 +57,44 @@ final class BiliRecommendationPage {
   final String? nextCursor;
 }
 
+enum BiliLibrarySection {
+  favorite('favorite'),
+  watchLater('watch-later'),
+  removed('removed'),
+  opened('opened'),
+  shown('shown'),
+  dismissed('dismissed');
+
+  const BiliLibrarySection(this.path);
+  final String path;
+}
+
+final class BiliLibraryItem {
+  const BiliLibraryItem({
+    required this.content,
+    required this.occurredAt,
+    this.collection,
+    this.runId,
+    this.nativeAction = '',
+    this.nativeStatus = '',
+  });
+
+  final BiliRecommendationItem content;
+  final DateTime occurredAt;
+  final BiliLibrarySection? collection;
+  final String? runId;
+  final String nativeAction;
+  final String nativeStatus;
+}
+
+final class BiliLibraryPage {
+  BiliLibraryPage(Iterable<BiliLibraryItem> items, this.nextCursor)
+    : items = List.unmodifiable(items);
+
+  final List<BiliLibraryItem> items;
+  final String? nextCursor;
+}
+
 final class BiliSailBehaviorEvent {
   BiliSailBehaviorEvent({
     required this.platformEventId,
@@ -286,6 +324,37 @@ abstract interface class BiliRecommendationRepository {
     required BiliSailAccount account,
     required String runId,
     required List<int> ranks,
+    required RequestCancellation cancellation,
+  });
+
+  Future<void> recordOpen({
+    required BiliSailAccount account,
+    required String runId,
+    required int rank,
+    required RequestCancellation cancellation,
+  });
+
+  Future<BiliLibraryPage> loadLibrary({
+    required BiliSailAccount account,
+    required BiliLibrarySection section,
+    required RequestCancellation cancellation,
+    String? before,
+  });
+
+  Future<BiliLibraryItem> changeSaved({
+    required BiliSailAccount account,
+    required BiliLibrarySection collection,
+    required String candidateId,
+    required bool remove,
+    required RequestCancellation cancellation,
+  });
+
+  Future<BiliLibraryItem> recordNativeSave({
+    required BiliSailAccount account,
+    required BiliLibrarySection collection,
+    required String candidateId,
+    required bool remove,
+    required String status,
     required RequestCancellation cancellation,
   });
 

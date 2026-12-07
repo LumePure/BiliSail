@@ -257,7 +257,7 @@ func (t learningTx) RecommendationRuns(ctx context.Context, s profile.Scope, bef
 }
 func (t learningTx) Entries(ctx context.Context, s profile.Scope, run string, after, limit int) ([]rec.Entry, error) {
 	rows, err := t.tx.QueryContext(ctx, `
- SELECT e.entry_json,e.impressed_at_ms,e.feedback FROM recommendation_entries e
+ SELECT e.entry_json,e.impressed_at_ms,e.opened_at_ms,e.feedback FROM recommendation_entries e
  JOIN recommendation_runs r ON e.run_id=r.id
  WHERE r.principal_id=? AND r.source_id=? AND r.account_id=? AND r.id=? AND e.rank>?
  ORDER BY e.rank LIMIT ?`, s.Principal, s.Source, s.Account, run, after, limit)
@@ -268,15 +268,15 @@ func (t learningTx) Entries(ctx context.Context, s profile.Scope, run string, af
 	items := make([]rec.Entry, 0)
 	for rows.Next() {
 		var raw, feedback string
-		var at int64
+		var at, opened int64
 		var e rec.Entry
-		if err := rows.Scan(&raw, &at, &feedback); err != nil {
+		if err := rows.Scan(&raw, &at, &opened, &feedback); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(raw), &e); err != nil {
 			return nil, err
 		}
-		e.ImpressedAtMs, e.Feedback = at, feedback
+		e.ImpressedAtMs, e.OpenedAtMs, e.Feedback = at, opened, feedback
 		items = append(items, e)
 	}
 	return items, rows.Err()
@@ -328,7 +328,10 @@ func (t learningTx) RecordFeedback(ctx context.Context, s profile.Scope, run str
 			return err
 		}
 	}
-	_, err = t.tx.ExecContext(ctx, `UPDATE recommendation_entries SET feedback=? WHERE run_id=? AND rank=?`, e.Kind, run, rank)
+	_, err = t.tx.ExecContext(ctx, `
+ UPDATE recommendation_entries SET feedback=?, feedback_at_ms=?,
+ opened_at_ms=CASE WHEN ?='click' THEN MAX(opened_at_ms,?) ELSE opened_at_ms END
+ WHERE run_id=? AND rank=?`, e.Kind, e.AtMs, e.Kind, e.AtMs, run, rank)
 	return err
 }
 

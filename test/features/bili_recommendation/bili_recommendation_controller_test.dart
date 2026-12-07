@@ -97,6 +97,7 @@ void main() {
     await controller.createRun();
 
     await controller.submitFeedback(1, 'click');
+    expect(repository.opens, [1]);
     expect(repository.feedback, isEmpty);
     await controller.submitFeedback(1, 'like');
     expect(repository.feedback, ['']);
@@ -255,6 +256,7 @@ final class _RecommendationRepository implements BiliRecommendationRepository {
   RequestCancellation? cancellation;
   List<BiliSailSourceCandidate> submitted = const [];
   final feedback = <String>[];
+  final opens = <int>[];
 
   @override
   Future<BiliRecommendationPage> createRun({
@@ -322,6 +324,41 @@ final class _RecommendationRepository implements BiliRecommendationRepository {
     required BiliSailAccount account,
     required String runId,
     required List<int> ranks,
+    required RequestCancellation cancellation,
+  }) => throw UnimplementedError();
+
+  @override
+  Future<void> recordOpen({
+    required BiliSailAccount account,
+    required String runId,
+    required int rank,
+    required RequestCancellation cancellation,
+  }) async => opens.add(rank);
+
+  @override
+  Future<BiliLibraryPage> loadLibrary({
+    required BiliSailAccount account,
+    required BiliLibrarySection section,
+    required RequestCancellation cancellation,
+    String? before,
+  }) => throw UnimplementedError();
+
+  @override
+  Future<BiliLibraryItem> changeSaved({
+    required BiliSailAccount account,
+    required BiliLibrarySection collection,
+    required String candidateId,
+    required bool remove,
+    required RequestCancellation cancellation,
+  }) => throw UnimplementedError();
+
+  @override
+  Future<BiliLibraryItem> recordNativeSave({
+    required BiliSailAccount account,
+    required BiliLibrarySection collection,
+    required String candidateId,
+    required bool remove,
+    required String status,
     required RequestCancellation cancellation,
   }) => throw UnimplementedError();
 

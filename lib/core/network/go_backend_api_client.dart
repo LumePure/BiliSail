@@ -132,7 +132,7 @@ final class GoBackendApiClient {
       );
     }
     return _baseUri.replace(
-      path: uri.path,
+      pathSegments: uri.pathSegments,
       query: uri.hasQuery ? uri.query : null,
     );
   }

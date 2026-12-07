@@ -50,6 +50,7 @@ type Entry struct {
 	Score         float64             `json:"score"`
 	Reasons       []Reason            `json:"reasons"`
 	ImpressedAtMs int64               `json:"impressedAtMs,omitempty"`
+	OpenedAtMs    int64               `json:"openedAtMs,omitempty"`
 	Feedback      string              `json:"feedback,omitempty"`
 }
 type Page struct {
@@ -79,6 +80,10 @@ type Tx interface {
 	Entries(context.Context, profile.Scope, string, int, int) ([]Entry, error)
 	Impress(context.Context, profile.Scope, string, int, int64) error
 	RecordFeedback(context.Context, profile.Scope, string, int, profile.Evidence) error
+	SavedItems(context.Context, profile.Scope, string, LibraryCursor, int64, int) ([]SavedItem, error)
+	ChangeSaved(context.Context, profile.Scope, string, string, sourceapi.Candidate, SavedChange, int64) (SavedItem, error)
+	LibraryHistory(context.Context, profile.Scope, string, LibraryCursor, int64, int) ([]HistoryItem, error)
+	MarkOpen(context.Context, profile.Scope, string, int, int64) error
 }
 
 type Options struct {

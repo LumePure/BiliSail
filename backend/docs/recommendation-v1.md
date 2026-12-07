@@ -1,5 +1,7 @@
 # 推荐与账号画像 API v1
 
+收藏、稍后再看和推荐历史见 [推荐内容库](recommendation-library.md)。
+
 先用[来源 API](source-api-v1.md)登记来源、绑定账号，再提交候选和行为。推荐服务读取同一份 SQLite。它不登录站点、不主动抓取，也不执行站内写入。接口沿用 v1 的 Bearer、毫秒时间和 `{apiVersion,data}`／`{apiVersion,error}`，有请求体的接口只接收一个 JSON 对象，最大 1 MiB。
 
 ## 接进 Go 服务
