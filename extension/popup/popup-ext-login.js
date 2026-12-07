@@ -29,6 +29,14 @@ export function initExtLogin(els = {}, opts = {}) {
     try {
       const base = await getBaseUrl();
       const response = await popupAuthenticatedFetch(`${base}/auth/status`, {}, doFetch);
+      if (response.status === 404) {
+        const body = await response.json().catch(() => null);
+        if (body?.apiVersion === "v1" && body.error?.code === "not_found") {
+          setStatus("哔帆已运行，扩展配对尚未启用。请在哔帆生成设备密钥并重启。");
+          showFields(false);
+          return;
+        }
+      }
       if (!response.ok) throw new Error("unreachable");
       const data = await response.json();
       if (data.setup_required) {

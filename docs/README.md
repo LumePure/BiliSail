@@ -101,6 +101,8 @@
 | [App 推荐接入](app-recommendation-design.md) | Web/App 来源、独立设备标识、扫码授权、安全凭据及服务端反馈 |
 | [Go 推荐与账号画像 API](../backend/docs/recommendation-v1.md) | 轮次快照、反馈撤回、五层画像、历史证据补放及兴趣/避雷探针 |
 | [本机推荐与扩展验证](validation/local-go-recommendation.md) | BiliSail 入口、Go 进程与扩展配对、联合验证和 Comet 恢复记录 |
+| [从浏览器登录哔帆](validation/browser-cookie-import.md) | 扩展配对、Cookie 导入窗口与账号核验 |
+| [推荐内容库](../backend/docs/recommendation-library.md) | 本地收藏、稍后再看、推荐历史、恢复和 v1 API |
 | [App 推荐有效性调查](validation/app-recommendation-investigation-2026-11-10.md) | #107 的实际接口与身份、PiliPlus 空参数签名差异、其他客户端对照及游客验证边界 |
 | [界面改版候选方案](ui-redesign/proposals.md) | 晴湾／素白／映厅三套视觉与用户最终选择，功能保留清单及双标签设计 |
 | [晴湾与双标签实施](ui-redesign/implementation.md) | 共享外观、桌面分组与窄屏四项导航、双标签会话及状态保留、验证边界 |

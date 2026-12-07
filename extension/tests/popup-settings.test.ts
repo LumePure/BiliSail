@@ -1354,3 +1354,56 @@ test("scheduler auto-update controls stay grouped with version controls", () => 
   assert.ok(autoInterval < idle);
   assert.doesNotMatch(popupHtml.slice(idle, speculationInterval), /cfgAutoUpdate/);
 });
+
+test("saving only the backend endpoint rechecks pairing without a config write", async () => {
+  const source = readFileSync(resolve("popup", "popup.js"), "utf8");
+  const saveHandler =
+    source.match(/saveBtn\.addEventListener\("click", async \(\) => \{[\s\S]*?\n  \}\);/)?.[0];
+  assert.ok(saveHandler);
+  class Input {
+    id: string;
+    value: string;
+    constructor(id: string, value: string) {
+      this.id = id;
+      this.value = value;
+    }
+  }
+  const events: string[] = [];
+  const fields = new Set(["cfgBackendPort"]);
+  let save: (() => Promise<void>) | undefined;
+  runInNewContext(saveHandler, {
+    HTMLSelectElement: Input,
+    HTMLInputElement: Input,
+    backendSchemeInput: new Input("cfgBackendScheme", "http"),
+    backendHostInput: new Input("cfgBackendHost", "127.0.0.1"),
+    backendPortInput: new Input("cfgBackendPort", "54538"),
+    settingsSaveInFlight: false,
+    settingsDirtyFields: fields,
+    saveBtn: {
+      addEventListener(_event: string, callback: () => Promise<void>) {
+        save = callback;
+      },
+    },
+    toast: {},
+    renderSettingsDirty() {},
+    isValidBackendHost: () => true,
+    isValidBackendPort: () => true,
+    getBackendEndpointConfig: async () => ({ scheme: "http", host: "127.0.0.1", port: 8420 }),
+    updateBackendEndpoint: async (scheme: string, host: string, port: string) => {
+      events.push("saved");
+      return { scheme, host, port: Number(port) };
+    },
+    clearPopupSession: async () => events.push("clear session"),
+    connectRuntimeStream: () => events.push("reconnect"),
+    extLogin: { checkAuthStatus: async () => events.push("check pairing") },
+    checkBackendStatus: async () => true,
+    backendConnectionCoordinator: { markHttpReachable() {} },
+    showToast: (_message: string, tone: string) => events.push(tone),
+    collectForm: () => assert.fail("endpoint-only changes must not write backend configuration"),
+    setSaveButtonMode() {},
+    state: {},
+  });
+  await save!();
+  assert.equal(fields.size, 0);
+  assert.deepEqual(events, ["saved", "clear session", "reconnect", "check pairing", "success"]);
+});

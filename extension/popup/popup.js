@@ -13077,6 +13077,22 @@ function bindSettings() {
         endpointChanged = next.scheme !== previous.scheme
           || next.host !== previous.host || next.port !== previous.port;
       }
+      for (const input of [backendSchemeInput, backendHostInput, backendPortInput]) {
+        if (input?.id) settingsDirtyFields.delete(input.id);
+      }
+      if (endpointChanged) {
+        await clearPopupSession();
+        connectRuntimeStream();
+        // The endpoint is saved locally, independently of backend configuration.
+        await extLogin.checkAuthStatus();
+        const online = await checkBackendStatus();
+        if (online) backendConnectionCoordinator.markHttpReachable();
+        else backendConnectionCoordinator.markOffline();
+      }
+      if (settingsDirtyFields.size === 0) {
+        showToast(`后端地址已保存为 ${newEndpointLabel}。`, "success");
+        return;
+      }
 
       const data = collectForm();
       try {
@@ -13112,21 +13128,6 @@ function bindSettings() {
         }
       }
 
-      if (endpointChanged) {
-        // Rebind the runtime stream against the new origin and refresh
-        // the online indicator. If the backend isn't yet running on the
-        // new port these will retry on the fixed liveness cadence and the popup
-        // status will stay reconnecting or flip to offline — exactly the signal
-        // the user needs to remember to start the daemon with --port.
-        await clearPopupSession();
-        connectRuntimeStream();
-        const online = await checkBackendStatus();
-        if (online) {
-          backendConnectionCoordinator.markHttpReachable();
-        } else {
-          backendConnectionCoordinator.markOffline();
-        }
-      }
     } catch (err) {
       if (err?.message === "https_required") {
         showToast("公网后端必须使用 HTTPS。", "error");

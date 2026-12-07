@@ -149,3 +149,23 @@ test("checkAuthStatus shows unreachable on non-ok response", async () => {
     storage.restore();
   }
 });
+
+test("a running BiliSail without an active pairing gives setup instructions", async () => {
+  const storage = storageHarness();
+  const els = fakeEls();
+  const control = initExtLogin(els, {
+    getBaseUrl: async () => "http://127.0.0.1:63233/api",
+    fetchImpl: async () => Response.json(
+      { apiVersion: "v1", error: { code: "not_found" } },
+      { status: 404 },
+    ),
+  });
+  try {
+    await control.checkAuthStatus();
+    assert.match(els.status.textContent, /哔帆已运行/);
+    assert.match(els.status.textContent, /重启/);
+    assert.equal(els.deviceKey.hidden, true);
+  } finally {
+    storage.restore();
+  }
+});
