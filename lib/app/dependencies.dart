@@ -1,7 +1,6 @@
 import '../features/downloads/data/android_public_download_storage.dart';
 import '../features/downloads/data/ios_download_photos_exporter.dart';
 import '../bilisail_source/data_adapter.dart';
-import '../bilisail_source/browser_login.dart';
 import 'video_card_watch_later.dart';
 
 import 'dart:async';
@@ -10,7 +9,7 @@ import '../core/platform/app_request_device.dart';
 import '../core/platform/live_network.dart';
 import '../core/platform/playback_audio_focus.dart';
 import '../core/platform/go_backend_process.dart';
-import '../core/platform/extension_pairing_config.dart';
+import 'browser_extension_connection.dart';
 
 import 'dart:io';
 
@@ -57,8 +56,7 @@ import '../core/storage/credential_store.dart';
 import '../core/storage/image_byte_cache.dart';
 import '../core/presentation/app_image_provider.dart';
 import '../features/auth/application/auth_controller.dart';
-import '../features/auth/application/browser_login_import.dart';
-import '../features/auth/domain/auth_repository.dart';
+import '../shared/application/browser_connection.dart';
 import '../features/auth/application/account_overview_controller.dart';
 import '../features/auth/data/api_account_overview_repository.dart';
 import '../features/messages/application/messages_controller.dart';
@@ -182,9 +180,7 @@ class AppDependencies {
     this._downloadDiagnosticSubscription,
     this._appRecommendationCredentials,
     this._goBackendProcess,
-    this.extensionPairingStore,
-    this._extensionPairingSubscription,
-    this._browserLoginImport,
+    this._browserExtension,
   );
 
   final AppDatabase database;
@@ -192,9 +188,7 @@ class AppDependencies {
   final BiliApiClient api;
   final SessionRepository session;
   final GoBackendProcess _goBackendProcess;
-  final BiliExtensionPairingStore extensionPairingStore;
-  final StreamSubscription<AuthState> _extensionPairingSubscription;
-  final BrowserLoginImport? _browserLoginImport;
+  final BrowserExtensionConnection? _browserExtension;
   final CredentialStore _appRecommendationCredentials;
   late final appRecommendationIdentity = AppRecommendationIdentityStore(
     database: database,
@@ -518,16 +512,7 @@ class AppDependencies {
       }
     });
     final supportDirectory = await getApplicationSupportDirectory();
-    final extensionPairingStore = BiliExtensionPairingStore(
-      extensionPairingCredentials ??
-          SystemCredentialStore(keyPrefix: 'bilisail.extension_pairing.v1'),
-    );
-    ExtensionPairingConfig? extensionPairing;
-    try {
-      extensionPairing = await extensionPairingStore.read();
-    } on Exception {
-      // A missing or invalid system-secret entry leaves browser pairing off.
-    }
+    final desktop = Platform.isWindows || Platform.isMacOS || Platform.isLinux;
     final goBackendProcess = await GoBackendProcess.start(
       executablePath: goBackendExecutablePath,
       credentials:
@@ -536,150 +521,22 @@ class AppDependencies {
       databaseDirectory: Directory(
         path.join(supportDirectory.path, 'go_backend'),
       ),
-      extensionPairing: extensionPairing,
+      manageBundledExtension: desktop,
     );
-    var pairingInvalidated = false;
-    var browserImportRunning = false;
-    void updateExtensionPairing(AuthState auth) {
-      if (!identical(session.current, auth) ||
-          pairingInvalidated ||
-          auth.status == AuthStatus.restoring ||
-          auth.isBusy ||
-          auth.status == AuthStatus.waitingScan ||
-          auth.status == AuthStatus.waitingConfirm ||
-          auth.status == AuthStatus.waitingPasswordSms ||
-          auth.status == AuthStatus.expired) {
-        return;
-      }
-      if (browserImportRunning && auth.isSignedIn) return;
-      unawaited(() async {
-        final startupPairing = extensionPairing;
-        final epoch = requests.sessionEpoch;
-        try {
-          if (!auth.isSignedIn && startupPairing != null) {
-            await goBackendProcess.deactivateExtension();
-          }
-          final configured = await extensionPairingStore.read();
-          if (epoch != requests.sessionEpoch || pairingInvalidated) return;
-          if (startupPairing != null &&
-              auth.isSignedIn &&
-              auth.mid != startupPairing.platformAccountId) {
-            pairingInvalidated = true;
-            await goBackendProcess.deactivateExtension();
-            await goBackendProcess.stopAfterPairingRevocation();
-          }
-          if (configured != null &&
-              auth.isSignedIn &&
-              auth.mid != configured.platformAccountId) {
-            await extensionPairingStore.revokeIfCurrent(configured);
-          }
-          if (startupPairing == null ||
-              !auth.isSignedIn ||
-              pairingInvalidated) {
-            return;
-          }
-          final nav = await requests.run(
-            (context) => api.getNav(context: context),
-          );
-          if (nav.isLogin &&
-              nav.mid == startupPairing.platformAccountId &&
-              epoch == requests.sessionEpoch &&
-              !pairingInvalidated) {
-            await goBackendProcess.activateExtension(
-              startupPairing,
-              isCurrent: () =>
-                  epoch == requests.sessionEpoch &&
-                  identical(session.current, auth) &&
-                  !pairingInvalidated,
-            );
-          }
-        } on Exception {
-          // The child starts with pairing disabled. Shut down any old binding
-          // even if its stored record is unavailable during an account change.
-          if (epoch == requests.sessionEpoch &&
-              startupPairing != null &&
-              auth.isSignedIn &&
-              auth.mid != startupPairing.platformAccountId) {
-            pairingInvalidated = true;
-            await goBackendProcess.stopAfterPairingRevocation();
-          }
-        }
-      }());
-    }
-
-    final extensionPairingSubscription = session.changes.listen(
-      updateExtensionPairing,
-    );
-    final startupPairing = extensionPairing;
-    final backendAddress = goBackendProcess.address;
-    final browserLogin = BiliSailBrowserLogin(session);
-    final browserLoginImport =
-        backendAddress == null ||
-            !(Platform.isWindows || Platform.isMacOS || Platform.isLinux)
-        ? null
-        : BrowserLoginImport(
-            address: backendAddress,
-            pairedMid: startupPairing?.platformAccountId,
-            prepare: (mid, extensionId) async {
-              final auth = session.current;
-              if (auth.isSignedIn || auth.isBusy) {
-                throw const BrowserCookieImportError('请先结束当前登录');
-              }
-              final pairing = await extensionPairingStore
-                  .generateForBrowserLogin(mid, extensionId: extensionId);
-              if (!identical(session.current, auth)) {
-                await extensionPairingStore.revokeIfCurrent(
-                  pairing.configuration,
-                );
-                throw const BrowserCookieImportError('登录状态已改变，请重试');
-              }
-              return pairing.oneTimeKey;
-            },
-            run: (cancellation) async {
-              final auth = session.current;
-              if (startupPairing == null ||
-                  auth.isSignedIn ||
-                  auth.isBusy ||
-                  pairingInvalidated) {
-                throw const BrowserCookieImportError('请先配对扩展，或结束当前登录');
-              }
-              final configured = await extensionPairingStore.read();
-              if (configured?.deviceRecord != startupPairing.deviceRecord ||
-                  !identical(session.current, auth)) {
-                throw const BrowserCookieImportError('配对或登录状态已改变，请重启哔帆后重试');
-              }
-              var importing = false;
-              browserImportRunning = true;
-              final subscription = session.changes.listen((next) {
-                if (!importing && !identical(next, auth)) cancellation.cancel();
-                if (next.isSignedIn &&
-                    next.mid != startupPairing.platformAccountId) {
-                  cancellation.cancel();
-                }
-              });
-              try {
-                await goBackendProcess.importBrowserCookie(
-                  cancellation: cancellation,
-                  accept: (bytes) async {
-                    importing = true;
-                    await browserLogin.importCookie(
-                      account: BiliSailAccount.fromVerifiedMid(
-                        startupPairing.platformAccountId,
-                      ),
-                      bytes: bytes,
-                      cancellation: cancellation,
-                    );
-                  },
-                );
-              } finally {
-                await subscription.cancel();
-                browserImportRunning = false;
-                if (session.current.isSignedIn) {
-                  updateExtensionPairing(session.current);
-                }
-              }
-            },
-          );
+    final browserExtension = desktop && goBackendProcess.status.isReady
+        ? BrowserExtensionConnection(
+            backend: goBackendProcess,
+            session: session,
+            requests: requests,
+            api: api,
+            credentials: BiliExtensionPairingStore(
+              extensionPairingCredentials ??
+                  SystemCredentialStore(
+                    keyPrefix: 'bilisail.extension_pairing.v1',
+                  ),
+            ),
+          )
+        : null;
     dependencies = AppDependencies._(
       database,
       requests,
@@ -706,9 +563,7 @@ class AppDependencies {
       appRecommendationCredentials ??
           SystemCredentialStore(keyPrefix: 'bilisail.app_recommendation.v1'),
       goBackendProcess,
-      extensionPairingStore,
-      extensionPairingSubscription,
-      browserLoginImport,
+      browserExtension,
     );
     if (coreLog != null) {
       androidDownloadStorage?.startMediaScanLogging(coreLog);
@@ -765,9 +620,9 @@ class AppDependencies {
         downloadSourceRepositoryProvider.overrideWithValue(downloadSources),
         sessionEpochProvider.overrideWithValue(() => requests.sessionEpoch),
         goBackendProcessProvider.overrideWithValue(_goBackendProcess),
-        browserLoginImportProvider.overrideWithValue(_browserLoginImport),
-        biliExtensionPairingStoreProvider.overrideWithValue(
-          extensionPairingStore,
+        browserLoginImportProvider.overrideWithValue(_browserExtension?.login),
+        browserExtensionConnectionProvider.overrideWithValue(
+          _browserExtension?.connection,
         ),
         verifiedBiliMidProvider.overrideWith(
           (ref) =>
@@ -1090,7 +945,7 @@ class AppDependencies {
     coreLog?.record(CoreDiagnosticEvent.shutdown);
     updates.close();
     try {
-      await _extensionPairingSubscription.cancel();
+      await _browserExtension?.close();
       await _goBackendProcess.close();
       await _downloadAccountSubscription.cancel();
       await _downloadDiagnosticSubscription.cancel();

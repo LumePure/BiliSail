@@ -1,7 +1,8 @@
 import 'dart:async';
 
-import 'package:bilisail/features/auth/application/browser_login_import.dart';
-import 'package:bilisail/features/auth/presentation/browser_login_import_dialog.dart';
+import 'package:bilisail/core/platform/extension_pairing_config.dart';
+import 'package:bilisail/shared/application/browser_connection.dart';
+import 'package:bilisail/shared/ui/browser_connection_dialog.dart';
 import 'package:bilisail/domain/request_cancellation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -19,12 +20,17 @@ void main() {
             body: TextButton(
               onPressed: () => showDialog<void>(
                 context: context,
-                builder: (_) => BrowserLoginImportDialog(
-                  flow: BrowserLoginImport(
-                    address: Uri.parse('http://127.0.0.1:8420'),
-                    pairedMid: '42',
-                    prepare: (_, _) => throw StateError('unexpected setup'),
-                    run: (request) {
+                builder: (_) => BrowserConnectionDialog(
+                  flow: BrowserConnection(
+                    find: (_) async => const ExtensionPairingConfig(
+                      deviceRecord: 'fixture',
+                      origin: ExtensionPairingConfig.bundledOrigin,
+                      sourceId: 'bilibili',
+                      accountId: 'bilibili-42',
+                      platformAccountId: '42',
+                    ),
+                    run: (proposal, request) {
+                      expect(proposal.platformAccountId, '42');
                       cancellation = request;
                       return completion.future;
                     },

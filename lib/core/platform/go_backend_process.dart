@@ -25,7 +25,6 @@ enum GoBackendBlockReason {
   invalidReadinessAddress,
   serviceHandshakeFailed,
   bilibiliSourceMissing,
-  extensionPairingRevoked,
   processExited,
 }
 
@@ -66,6 +65,8 @@ final class GoBackendProcess {
   GoBackendProcess._({required this._status, this._process});
 
   static const executableEnvironmentKey = 'BILISAIL_BACKEND_EXECUTABLE';
+  static const localExtensionPort = 18420;
+  static const _localExtensionPairingRoute = '/api/v1/local-extension/pairing';
   static const _androidBackendChannel = MethodChannel('bilisail/go_backend');
   static const _apiTokenEnvironmentKey = 'BILISAIL_API_TOKEN';
   static const _principalIDEnvironmentKey = 'BILISAIL_PRINCIPAL_ID';
@@ -105,6 +106,7 @@ final class GoBackendProcess {
     required CredentialStore credentials,
     required Directory databaseDirectory,
     ExtensionPairingConfig? extensionPairing,
+    bool manageBundledExtension = false,
     Duration startupTimeout = _startupTimeout,
   }) async {
     final configuredPath =
@@ -200,6 +202,9 @@ final class GoBackendProcess {
           ..[_extensionAccountEnvironmentKey] = extensionPairing.accountId
           ..[_extensionSessionEpochEnvironmentKey] = _newToken();
       }
+      if (manageBundledExtension) {
+        childEnvironment['BILISAIL_MANAGED_EXTENSION'] = '1';
+      }
       if (Platform.isWindows) {
         final systemRoot =
             Platform.environment['SystemRoot'] ??
@@ -213,7 +218,7 @@ final class GoBackendProcess {
       process = await Process.start(
         normalizedPath,
         [
-          '--listen=127.0.0.1:0',
+          '--listen=127.0.0.1:${manageBundledExtension ? localExtensionPort : 0}',
           '--db=${path.join(databaseDirectory.path, _databaseFileName)}',
         ],
         environment: childEnvironment,
@@ -336,10 +341,17 @@ final class GoBackendProcess {
       return backend;
     } on _BackendExitedBeforeReady catch (error) {
       await backend.close();
+      final portBusy =
+          manageBundledExtension &&
+          error.diagnostic.contains('127.0.0.1:$localExtensionPort') &&
+          (error.diagnostic.contains('address already in use') ||
+              error.diagnostic.contains('Only one usage'));
       backend._setStatus(
         GoBackendProcessStatus.blocked(
           GoBackendBlockReason.processStartFailed,
-          '本机 Go 服务启动失败。',
+          portBusy
+              ? '本机端口 $localExtensionPort 已被占用。请退出正在运行的哔帆，再重开。'
+              : '本机 Go 服务启动失败。',
           diagnostic: error.diagnostic.isEmpty
               ? 'bilisaild exited with code ${error.exitCode}'
               : error.diagnostic,
@@ -534,6 +546,7 @@ final class GoBackendProcess {
   Future<void> activateExtension(
     ExtensionPairingConfig pairing, {
     required bool Function() isCurrent,
+    bool managed = false,
   }) async {
     final process = _process;
     final client = _apiClient;
@@ -546,25 +559,57 @@ final class GoBackendProcess {
     if (_isClosing || !isCurrent()) return;
     await _writeCommand(
       process,
-      'BILISAIL_ACTIVATE_EXTENSION',
+      managed
+          ? 'BILISAIL_ACTIVATE_EXTENSION ${pairing.platformAccountId} ${pairing.deviceRecord}'
+          : 'BILISAIL_ACTIVATE_EXTENSION',
       isCurrent: () => !_isClosing && isCurrent(),
     );
   }
 
-  Future<void> deactivateExtension() async {
-    final process = _process;
-    if (process == null || _isClosing) return;
-    await _writeCommand(process, 'BILISAIL_DEACTIVATE_EXTENSION');
+  Future<ExtensionPairingConfig?> readExtensionProposal({
+    RequestCancellation? cancellation,
+  }) async {
+    final data = await _requireExtensionClient().request(
+      'GET',
+      _localExtensionPairingRoute,
+      cancellation: cancellation,
+    );
+    return ExtensionPairingConfig.fromLocalProposal(data['proposal']);
   }
 
-  Future<void> stopAfterPairingRevocation() => _closing ??= _close(
-    finalStatus: const GoBackendProcessStatus.blocked(
-      GoBackendBlockReason.extensionPairingRevoked,
-      'B 站账号已切换，扩展配对已撤销。请重启 BiliSail 后继续使用本机推荐。',
-    ),
-  );
+  Future<void> configureBundledExtension(
+    ExtensionPairingConfig pairing, {
+    required RequestCancellation cancellation,
+  }) async {
+    final client = _requireExtensionClient();
+    await client.request(
+      'PUT',
+      '/api/v1/sources/${pairing.sourceId}/accounts/${pairing.accountId}',
+      body: {'platformAccountId': pairing.platformAccountId},
+      cancellation: cancellation,
+    );
+    await client.request(
+      'PUT',
+      _localExtensionPairingRoute,
+      body: {
+        'mid': pairing.platformAccountId,
+        'deviceRecord': pairing.deviceRecord,
+      },
+      cancellation: cancellation,
+    );
+  }
 
-  Future<void> _close({GoBackendProcessStatus? finalStatus}) async {
+  Future<void> revokeBundledExtension() async {
+    await _requireExtensionClient().request(
+      'DELETE',
+      _localExtensionPairingRoute,
+    );
+  }
+
+  GoBackendApiClient _requireExtensionClient() =>
+      _apiClient ?? (throw const BrowserCookieImportError('本机推荐服务尚未就绪'));
+
+  Future<void> _close() async {
     _isClosing = true;
     _cookieWindow?.cancellation.cancel();
     _apiClient?.close();
@@ -586,7 +631,7 @@ final class GoBackendProcess {
     await _stdoutSubscription?.cancel();
     await _stderrSubscription?.cancel();
     _process = null;
-    _setStatus(finalStatus ?? const GoBackendProcessStatus.stopped());
+    _setStatus(const GoBackendProcessStatus.stopped());
     await _changes.close();
   }
 }

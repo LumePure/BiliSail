@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:bilisail/core/platform/go_backend_process.dart';
 import 'package:bilisail/core/storage/credential_store.dart';
 import 'package:bilisail/features/bili_recommendation/application/bili_recommendation_controller.dart';
-import 'package:bilisail/features/bili_recommendation/data/bili_extension_pairing_store.dart';
 import 'package:bilisail/features/bili_recommendation/presentation/bili_recommendation_panel.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -26,9 +25,6 @@ void main() {
           overrides: [
             goBackendProcessProvider.overrideWithValue(backend),
             verifiedBiliMidProvider.overrideWithValue('42'),
-            biliExtensionPairingStoreProvider.overrideWithValue(
-              BiliExtensionPairingStore(_MemoryCredentials()),
-            ),
           ],
           child: const MaterialApp(
             home: Scaffold(body: BiliRecommendationPanel(isSignedIn: true)),

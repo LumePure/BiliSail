@@ -4,6 +4,13 @@ import 'package:bilisail/features/bili_recommendation/data/bili_extension_pairin
 import 'package:flutter_test/flutter_test.dart';
 
 const _extensionId = 'abcdefghijklmnopabcdefghijklmnop';
+final _digest = List.filled(64, 'a').join();
+
+ExtensionPairingConfig _proposal(String mid) =>
+    ExtensionPairingConfig.fromLocalProposal({
+      'mid': mid,
+      'deviceRecord': '0123456789ab:$_digest',
+    })!;
 
 void main() {
   test('restores the exact Origin of a locally loaded Chromium extension', () {
@@ -23,23 +30,14 @@ void main() {
     () async {
       final credentials = _MemoryCredentials();
       final store = BiliExtensionPairingStore(credentials);
-      final generated = await store.generateForVerifiedMid(
-        '42',
-        extensionId: _extensionId,
-      );
+      final approved = _proposal('42');
+      await store.saveApproved(approved);
       final restored = await store.read();
 
-      expect(generated.oneTimeKey, startsWith('obc_ext_'));
-      expect(generated.configuration.accountId, 'bilibili-42');
-      expect(
-        generated.configuration.origin,
-        'chrome-extension://$_extensionId',
-      );
-      expect(restored?.deviceRecord, generated.configuration.deviceRecord);
-      expect(
-        credentials.value,
-        isNot(contains(generated.oneTimeKey.split('.').last)),
-      );
+      expect(restored?.accountId, 'bilibili-42');
+      expect(restored?.origin, ExtensionPairingConfig.bundledOrigin);
+      expect(restored?.deviceRecord, approved.deviceRecord);
+      expect(credentials.value, isNot(contains('obc_ext_')));
     },
   );
 
@@ -61,18 +59,14 @@ void main() {
   test('stale account completion cannot revoke a newer pairing', () async {
     final credentials = _MemoryCredentials();
     final store = BiliExtensionPairingStore(credentials);
-    final oldPairing = await store.generateForVerifiedMid(
-      '42',
-      extensionId: _extensionId,
-    );
-    final newPairing = await store.generateForVerifiedMid(
-      '43',
-      extensionId: _extensionId,
-    );
+    final oldPairing = _proposal('42');
+    final newPairing = _proposal('43');
+    await store.saveApproved(oldPairing);
+    await store.saveApproved(newPairing);
 
-    expect(await store.revokeIfCurrent(oldPairing.configuration), isFalse);
+    expect(await store.revokeIfCurrent(oldPairing), isFalse);
     expect((await store.read())?.accountId, 'bilibili-43');
-    expect(await store.revokeIfCurrent(newPairing.configuration), isTrue);
+    expect(await store.revokeIfCurrent(newPairing), isTrue);
     expect(await store.read(), isNull);
   });
 }

@@ -1,4 +1,7 @@
 final class ExtensionPairingConfig {
+  static const bundledOrigin =
+      'chrome-extension://hnmohbjlmecmednhblnfcjdhiadapdbf';
+
   const ExtensionPairingConfig({
     required this.deviceRecord,
     required this.origin,
@@ -16,11 +19,20 @@ final class ExtensionPairingConfig {
   static final _chromiumExtensionId = RegExp(r'^[a-p]{32}$');
   static const _chromiumOriginPrefix = 'chrome-extension://';
 
-  static String? originForChromiumId(String id) {
-    final normalized = id.trim();
-    return _chromiumExtensionId.hasMatch(normalized)
-        ? '$_chromiumOriginPrefix$normalized'
-        : null;
+  static ExtensionPairingConfig? fromLocalProposal(Object? proposal) {
+    if (proposal == null) return null;
+    if (proposal is! Map<String, Object?>) {
+      throw const FormatException('Invalid local extension proposal.');
+    }
+    final mid = proposal['mid'];
+    return fromJson({
+      'version': 1,
+      'deviceRecord': proposal['deviceRecord'],
+      'origin': bundledOrigin,
+      'sourceId': 'bilibili',
+      'accountId': 'bilibili-$mid',
+      'platformAccountId': mid,
+    });
   }
 
   Map<String, Object?> toJson() => {

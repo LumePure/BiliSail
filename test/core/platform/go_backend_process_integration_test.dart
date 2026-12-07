@@ -13,6 +13,114 @@ void main() {
   final executablePath = Platform.environment['BILISAIL_BACKEND_EXECUTABLE'];
 
   test(
+    'bundled extension connects at the same port after desktop restart',
+    () async {
+      final root = await Directory.systemTemp.createTemp(
+        'bilisail-managed-pair-',
+      );
+      addTearDown(() => root.delete(recursive: true));
+      final store = _MemoryCredentials();
+      final browser = HttpClient();
+      addTearDown(() => browser.close(force: true));
+      const keyId = '0123456789ab';
+      const secret = 'managed-device-fixture';
+      final record = '$keyId:${sha256.convert(utf8.encode(secret))}';
+      Future<GoBackendProcess> start() => GoBackendProcess.start(
+        executablePath: executablePath,
+        credentials: store,
+        databaseDirectory: root,
+        manageBundledExtension: true,
+      );
+      Future<(int, Map<String, Object?>)> post(
+        Uri address,
+        String path,
+        Map<String, Object?> data, {
+        String origin = ExtensionPairingConfig.bundledOrigin,
+      }) async {
+        final request = await browser.postUrl(address.replace(path: path));
+        request.headers.set('Origin', origin);
+        request.headers.contentType = ContentType.json;
+        request.write(jsonEncode(data));
+        final response = await request.close();
+        final body = await utf8.decoder.bind(response).join();
+        return (
+          response.statusCode,
+          (jsonDecode(body) as Map).cast<String, Object?>(),
+        );
+      }
+
+      const proposalPath = '/api/local-extension/pairing';
+      const tokenPath = '/api/auth/extension-token';
+      final proposalData = {'mid': '42', 'deviceRecord': record};
+      final key = {'key': 'obc_ext_$keyId.$secret'};
+      final desktop = await start();
+      addTearDown(desktop.close);
+      expect(desktop.status.isReady, isTrue, reason: desktop.status.diagnostic);
+      final address = desktop.address!;
+      expect(address.port, GoBackendProcess.localExtensionPort);
+      expect(await desktop.readExtensionProposal(), isNull);
+      expect(
+        (await post(
+          address,
+          proposalPath,
+          proposalData,
+          origin: 'https://example.com',
+        )).$1,
+        HttpStatus.forbidden,
+      );
+      expect(
+        (await post(address, proposalPath, proposalData)).$1,
+        HttpStatus.accepted,
+      );
+      expect((await post(address, tokenPath, key)).$1, HttpStatus.forbidden);
+      final pairing = (await desktop.readExtensionProposal())!;
+      expect(pairing.platformAccountId, '42');
+      expect(pairing.deviceRecord, record);
+
+      Future<String> activate(GoBackendProcess process) async {
+        await process.configureBundledExtension(
+          pairing,
+          cancellation: RequestCancellation(),
+        );
+        await process.activateExtension(
+          pairing,
+          managed: true,
+          isCurrent: () => true,
+        );
+        for (var attempts = 0; attempts < 20; attempts++) {
+          final (status, body) = await post(
+            address,
+            proposalPath,
+            proposalData,
+          );
+          if (status == HttpStatus.ok &&
+              (body['data'] as Map)['approved'] == true) {
+            final (exchangeStatus, payload) = await post(
+              address,
+              tokenPath,
+              key,
+            );
+            expect(exchangeStatus, HttpStatus.ok);
+            return payload['token']! as String;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        fail('The extension did not become active after desktop approval');
+      }
+
+      final token = await activate(desktop);
+      await desktop.close();
+      final restarted = await start();
+      addTearDown(restarted.close);
+      expect(restarted.address, address);
+      expect(await activate(restarted), isNot(token));
+    },
+    skip: executablePath == null
+        ? 'set BILISAIL_BACKEND_EXECUTABLE to the built Go service'
+        : false,
+  );
+
+  test(
     'managed Go service proves its authenticated loopback routes and shuts down',
     () async {
       final root = await Directory.systemTemp.createTemp(

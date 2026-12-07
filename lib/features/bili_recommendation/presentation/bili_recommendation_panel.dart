@@ -2,11 +2,8 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter/services.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
-import '../../../core/network/api_requests.dart';
-import '../../../core/platform/extension_pairing_config.dart';
 import '../../../core/presentation/app_foreground.dart';
 import '../../../core/platform/go_backend_process.dart';
 import '../../../core/presentation/workspace_activity.dart';
@@ -15,6 +12,8 @@ import '../../../shared/ui/responsive_card_grid.dart';
 import '../../../shared/ui/state_view.dart';
 import '../../../shared/ui/video_card.dart';
 import '../../../shared/ui/workspace_link.dart';
+import '../../../shared/application/browser_connection.dart';
+import '../../../shared/ui/browser_connection_dialog.dart';
 import '../application/bili_recommendation_controller.dart';
 import '../domain/bili_recommendation.dart';
 import 'bili_recommendation_library.dart';
@@ -39,7 +38,6 @@ final class _BiliRecommendationPanelState
   final _topicController = TextEditingController();
   String _section = 'recommendations';
   String _polarity = 'prefer';
-  int _pairingFlowGeneration = 0;
 
   @override
   void dispose() {
@@ -122,6 +120,7 @@ final class _BiliRecommendationPanelState
     if (!processStatus.isReady) return _backendBlocked(processStatus);
 
     final controller = ref.read(biliRecommendationControllerProvider.notifier);
+    final browserExtension = ref.watch(browserExtensionConnectionProvider);
     final page = state.accountId == accountId ? state.page : null;
     return Column(
       children: [
@@ -135,16 +134,13 @@ final class _BiliRecommendationPanelState
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ),
-              TextButton.icon(
-                key: const ValueKey('bili-extension-pair'),
-                onPressed: ref.read(verifiedBiliMidProvider) == null
-                    ? null
-                    : () => _createExtensionPairing(
-                        ref.read(verifiedBiliMidProvider)!,
-                      ),
-                icon: const Icon(Icons.extension_outlined, size: 18),
-                label: const Text('连接扩展'),
-              ),
+              if (browserExtension != null)
+                TextButton.icon(
+                  key: const ValueKey('bili-extension-pair'),
+                  onPressed: () => _connectExtension(browserExtension),
+                  icon: const Icon(Icons.extension_outlined, size: 18),
+                  label: const Text('连接扩展'),
+                ),
               const SizedBox(width: 12),
               FilledButton.tonalIcon(
                 onPressed: state.loadingRun ? null : controller.createRun,
@@ -164,16 +160,6 @@ final class _BiliRecommendationPanelState
                 icon: const Icon(Icons.auto_awesome_outlined),
               ),
             ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: Text(
-              '扩展后端地址 ${ref.read(goBackendProcessProvider).address ?? '暂不可用'}',
-              style: const TextStyle(fontSize: 12),
-            ),
           ),
         ),
         if (state.discoveryMessage case final message?)
@@ -199,110 +185,14 @@ final class _BiliRecommendationPanelState
     );
   }
 
-  Future<void> _createExtensionPairing(String verifiedMid) async {
-    final generation = ++_pairingFlowGeneration;
-    final epoch = ref.read(sessionEpochProvider)();
-    bool isCurrent() =>
-        mounted &&
-        generation == _pairingFlowGeneration &&
-        ref.read(verifiedBiliMidProvider) == verifiedMid &&
-        ref.read(sessionEpochProvider)() == epoch;
-
-    try {
-      final pairingStore = ref.read(biliExtensionPairingStoreProvider);
-      final existing = await pairingStore.read();
-      if (!mounted || !isCurrent()) return;
-      final form = GlobalKey<FormState>();
-      var input = '';
-      final extensionId = await showDialog<String>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: Text(existing == null ? '连接 Chrome / Edge 扩展' : '更换扩展密钥'),
-          content: Form(
-            key: form,
-            child: TextFormField(
-              autofocus: true,
-              autocorrect: false,
-              decoration: const InputDecoration(
-                labelText: '扩展 ID',
-                helperText: '从浏览器的扩展管理页复制本地加载的扩展 ID',
-                helperMaxLines: 2,
-              ),
-              onChanged: (value) => input = value,
-              validator: (value) =>
-                  ExtensionPairingConfig.originForChromiumId(value ?? '') ==
-                      null
-                  ? '请输入 32 位 Chromium 扩展 ID'
-                  : null,
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () {
-                if (form.currentState?.validate() == true) {
-                  Navigator.pop(dialogContext, input.trim());
-                }
-              },
-              child: const Text('生成密钥'),
-            ),
-          ],
-        ),
-      );
-      if (!mounted || !isCurrent() || extensionId == null) return;
-      final generated = await pairingStore.generateForVerifiedMid(
-        verifiedMid,
-        extensionId: extensionId,
-      );
-      if (!mounted || !isCurrent()) {
-        await pairingStore.revokeIfCurrent(generated.configuration);
-        return;
-      }
-      await showDialog<void>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('Chrome/Edge 扩展配对'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '绑定当前已验证 B 站账号 MID ${generated.configuration.platformAccountId}。密钥只显示这一次；复制后到 OpenBiliClaw 扩展设置的“设备访问密钥”中粘贴。',
-              ),
-              const SizedBox(height: 12),
-              SelectableText(generated.oneTimeKey),
-              const SizedBox(height: 12),
-              const Text(
-                '重启 BiliSail，在哔帆推荐页查看本次后端地址，然后在扩展设置中填写该地址和端口并粘贴密钥。配对只连接搜索与行为流。',
-              ),
-            ],
-          ),
-          actions: [
-            TextButton.icon(
-              onPressed: () async {
-                await Clipboard.setData(
-                  ClipboardData(text: generated.oneTimeKey),
-                );
-                if (dialogContext.mounted) Navigator.pop(dialogContext);
-              },
-              icon: const Icon(Icons.copy),
-              label: const Text('复制一次性密钥'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('完成'),
-            ),
-          ],
-        ),
-      );
-    } on Exception {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('系统安全存储不可用，未创建配对密钥。')));
-      }
+  Future<void> _connectExtension(BrowserConnection flow) async {
+    final connected = await showDialog<bool>(
+      context: context,
+      builder: (_) => BrowserConnectionDialog(flow: flow, connectOnly: true),
+    );
+    if (mounted && connected == true) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('已允许扩展连接')));
     }
   }
 

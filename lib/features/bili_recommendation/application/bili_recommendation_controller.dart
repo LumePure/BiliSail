@@ -9,7 +9,6 @@ import '../../../domain/app_failure.dart';
 import '../../../domain/request_cancellation.dart';
 import '../../../domain/video.dart';
 import '../domain/bili_recommendation.dart';
-import '../data/bili_extension_pairing_store.dart';
 
 abstract interface class BiliRecommendationSessionPort {
   String get accountScope;
@@ -53,12 +52,6 @@ final biliRecommendationSessionProvider =
 final biliSailDataAdapterFactoryProvider = Provider<BiliSailDataAdapterFactory>(
   (ref) => throw StateError(
     'BiliSailDataAdapterFactory was not installed at the app root.',
-  ),
-);
-
-final biliExtensionPairingStoreProvider = Provider<BiliExtensionPairingStore>(
-  (ref) => throw StateError(
-    'BiliExtensionPairingStore was not installed at the app root.',
   ),
 );
 

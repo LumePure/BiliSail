@@ -8,9 +8,9 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../../../domain/user.dart';
 import '../../../shared/ui/network_avatar.dart';
 import '../application/auth_controller.dart';
-import '../application/browser_login_import.dart';
+import '../../../shared/application/browser_connection.dart';
 import '../domain/auth_repository.dart';
-import 'browser_login_import_dialog.dart';
+import '../../../shared/ui/browser_connection_dialog.dart';
 import 'web_login_presenter.dart';
 import 'password_sms_login_dialog.dart';
 import '../../../shared/ui/app_dialog.dart';
@@ -267,7 +267,7 @@ class _AccountDialogState extends ConsumerState<AccountDialog>
                                         await showAppDialog<void>(
                                           context: context,
                                           builder: (_) =>
-                                              BrowserLoginImportDialog(
+                                              BrowserConnectionDialog(
                                                 flow: browserImport,
                                               ),
                                         );
