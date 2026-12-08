@@ -135,6 +135,7 @@ final class ApiLibraryRepository
                 authorId: UserId.tryParse(item.authorMid),
                 authorAvatarUrl: item.authorAvatarUrl,
                 duration: item.duration,
+                categoryName: item.categoryName,
                 previewCid: item.cid.isEmpty ? null : item.cid,
                 playCount: detail?.playCount,
                 danmakuCount: detail?.danmakuCount,

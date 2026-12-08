@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:bili_api/bili_api.dart';
+import 'package:bilisail/bilisail_source/data_adapter.dart';
 import 'package:bilisail/core/network/api_requests.dart';
 import 'package:bilisail/domain/app_failure.dart';
 import 'package:bilisail/domain/request_cancellation.dart';
@@ -89,37 +90,39 @@ final class _Transport implements ApiTransport, ApiFormTransport {
 }
 
 void main() {
-  test(
-    'bulk history can preserve progress without fetching video details',
-    () async {
-      final transport = _Transport(
-        (_) => {
-          'code': 0,
-          'data': historyData([history('BV1xx411c7mD')]),
-        },
-      );
-      final requests = ApiRequests();
-      final api = BiliApiClient(
-        transport: transport,
-        sessionProvider: requests,
-      );
-      addTearDown(api.close);
-      final repository = ApiLibraryRepository(
-        WatchHistoryClient(api),
-        requests,
-        accountScope: () => 'user:1',
-        enrichHistory: false,
-      );
+  test('bulk history sends progress and the server video category without detail reads', () async {
+    final transport = _Transport(
+      (_) => {
+        'code': 0,
+        'data': historyData([
+          {...history('BV1xx411c7mD'), 'tag_name': '  科技  '},
+          history('BV1xx411c7mE'),
+        ]),
+      },
+    );
+    final requests = ApiRequests();
+    final api = BiliApiClient(transport: transport, sessionProvider: requests);
+    addTearDown(api.close);
+    final repository = ApiLibraryRepository(
+      WatchHistoryClient(api),
+      requests,
+      accountScope: () => 'user:1',
+      enrichHistory: false,
+    );
 
-      final result = await repository.loadHistory(
-        cancellation: RequestCancellation(),
-      );
+    final adapter = BiliSailDataAdapter(
+      account: BiliSailAccount.fromVerifiedMid('1'),
+      library: repository,
+      currentSessionScope: () => 'user:1',
+    );
+    final result = await adapter.history(cancellation: RequestCancellation());
 
-      expect(transport.requests.single.path, '/x/web-interface/history/cursor');
-      expect(result.items.single.position, const Duration(seconds: 20));
-      expect(result.items.single.video?.duration, const Duration(seconds: 100));
-    },
-  );
+    expect(transport.requests.single.path, '/x/web-interface/history/cursor');
+    expect(result.items.first.metadata, containsPair('positionMs', 20000));
+    expect(result.items.first.metadata, containsPair('durationMs', 100000));
+    expect(result.items.first.metadata, containsPair('categoryName', '科技'));
+    expect(result.items.last.metadata, isNot(contains('categoryName')));
+  });
 
   for (final (category, type) in [
     (HistoryCategory.all, 'all'),

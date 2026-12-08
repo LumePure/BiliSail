@@ -16,6 +16,7 @@ final class ApiWatchHistoryEntry {
     required this.watchedAt,
     this.authorMid,
     this.authorAvatarUrl,
+    this.categoryName,
     this.episodeId,
     this.deletionKey,
     this.business = 'archive',
@@ -26,6 +27,7 @@ final class ApiWatchHistoryEntry {
   final String bvid, title, author, cid, partTitle;
   final Uri? coverUrl, authorAvatarUrl;
   final String? authorMid, episodeId;
+  final String? categoryName;
   final String? deletionKey;
   final String business;
   final String? contentId;
@@ -183,6 +185,10 @@ final class WatchHistoryClient {
       final duration = Duration(seconds: seconds);
       final cid = _id(history['cid']) ?? '';
       final kid = _id(item['kid']);
+      final category = switch (item['tag_name']) {
+        final String name => name.trim(),
+        _ => '',
+      };
       items.add(
         ApiWatchHistoryEntry(
           bvid: bvid,
@@ -193,6 +199,7 @@ final class WatchHistoryClient {
               : '',
           authorMid: _id(item['author_mid']),
           authorAvatarUrl: _uri(item['author_face']),
+          categoryName: video && category.isNotEmpty ? category : null,
           duration: duration,
           cid: cid,
           page: (_integer(history['page']) ?? 1).clamp(1, 100000),

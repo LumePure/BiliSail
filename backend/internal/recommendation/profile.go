@@ -327,7 +327,7 @@ func sameEvidence(a accountSnapshot, b *accountSnapshot) bool {
 		return false
 	}
 	for i, e := range a.evidence {
-		if e.ID != b.evidence[i].ID || e.RetractedAtMs != b.evidence[i].RetractedAtMs {
+		if e.ID != b.evidence[i].ID || e.RetractedAtMs != b.evidence[i].RetractedAtMs || !slices.Equal(e.Topics, b.evidence[i].Topics) {
 			return false
 		}
 	}

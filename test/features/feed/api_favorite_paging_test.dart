@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:bili_api/bili_api.dart';
+import 'package:bilisail/bilisail_source/data_adapter.dart';
 import 'package:bilisail/core/network/api_requests.dart';
 import 'package:bilisail/domain/app_failure.dart';
 import 'package:bilisail/domain/request_cancellation.dart';
@@ -56,6 +57,25 @@ void main() {
     final next = await load(2, query: query, cursor: first.nextCursor);
     expect(next.favoriteFolderId, '42');
     expect(transport.uris, hasLength(2));
+  });
+
+  test('favorite candidates retain the video intro', () async {
+    final adapter = BiliSailDataAdapter(
+      account: BiliSailAccount.fromVerifiedMid('7'),
+      favoritesRepository: repository,
+      currentSessionScope: () => scope,
+    );
+    final result = await adapter.favorites(
+      folderId: '42',
+      cancellation: RequestCancellation(),
+    );
+
+    final items = result.items;
+    expect(items.first.toCandidateInput()['description'], '视频简介');
+    expect(items.first.toCandidateInput()['publishedAtMs'], 1700000000000);
+    expect(items.first.metadata, isNot(contains('categoryName')));
+    expect(items[1].toCandidateInput(), isNot(contains('description')));
+    expect(transport.uris.single.path, '/x/v3/fav/resource/list');
   });
 
   test('an endpoint returning the whole collection exposes stable local pages of 99', () async {
@@ -212,6 +232,7 @@ final class _Transport implements ApiTransport {
           'bvid': 'BV${n.toString().padLeft(10, '0')}',
           'title': '视频 $n',
           'owner': {'mid': 7, 'name': 'UP'},
+          if (n == 0) ...{'intro': '视频简介', 'pubtime': 1700000000},
         },
     ];
     final data = uri.path == '/x/v2/history/toview'

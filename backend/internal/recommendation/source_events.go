@@ -2,6 +2,7 @@ package recommendation
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -131,6 +132,11 @@ func appendSourceEvidence(ctx context.Context, tx Tx, scope profile.Scope, evide
 	return nil
 }
 
+// CandidateTopics projects the source taxonomy used by candidate-linked evidence.
+func CandidateTopics(raw json.RawMessage) []string {
+	return metadata(raw).topics()
+}
+
 func (s *Service) eventEvidence(ctx context.Context, scope profile.Scope, events []sourceapi.Event) ([]profile.Evidence, error) {
 	type cachedCandidate struct {
 		kind, platformID string
@@ -155,7 +161,7 @@ func (s *Service) eventEvidence(ctx context.Context, scope profile.Scope, events
 					return nil, err
 				}
 				if err == nil {
-					c = cachedCandidate{kind: item.Kind, platformID: item.PlatformItemID, topics: metadata(item.Metadata).topics()}
+					c = cachedCandidate{kind: item.Kind, platformID: item.PlatformItemID, topics: CandidateTopics(item.Metadata)}
 				}
 				candidates[id] = c
 			}

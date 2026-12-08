@@ -26,6 +26,7 @@ void main() {
         title: 'Episode without BV',
         coverUrl: '',
         author: 'Creator',
+        categoryName: '番剧',
         duration: Duration(minutes: 24),
       ),
       part: const VideoPart(
@@ -54,6 +55,7 @@ void main() {
     expect(candidate['kind'], 'bangumi');
     expect(candidate['url'], 'https://www.bilibili.com/bangumi/play/ep9009');
     expect(candidate['title'], 'Episode without BV');
+    expect(candidate['metadata'], containsPair('categoryName', '番剧'));
   });
 
   test('history publishes canonical links without treating watch time as publication', () async {

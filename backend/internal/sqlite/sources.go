@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 
+	rec "github.com/CKopoer/BiliSail/backend/internal/recommendation"
 	"github.com/CKopoer/BiliSail/backend/sourceapi"
 )
 
@@ -202,40 +203,11 @@ func (s *Store) IngestCandidates(ctx context.Context, principalID, sourceID, acc
 	if err != nil {
 		return sourceapi.BatchReceipt{}, err
 	}
-	receipt := sourceapi.BatchReceipt{ReceiptID: receiptID, ItemIDs: make([]string, 0, len(batch.Items))}
-	for _, item := range batch.Items {
-		candidateID := sourceID + ":" + item.PlatformItemID
-		var exists int
-		err := tx.QueryRowContext(ctx, `
-			SELECT 1 FROM candidates WHERE principal_id = ? AND source_id = ? AND account_id = ? AND candidate_id = ?`,
-			principalID, sourceID, accountID, candidateID).Scan(&exists)
-		if err == nil {
-			receipt.DuplicateCount++
-		} else if err == sql.ErrNoRows {
-			receipt.AcceptedCount++
-		} else {
-			return sourceapi.BatchReceipt{}, err
-		}
-		var publishedAt any
-		if item.PublishedAtMs != nil {
-			publishedAt = *item.PublishedAtMs
-		}
-		_, err = tx.ExecContext(ctx, `
-			INSERT INTO candidates (
-				principal_id, source_id, account_id, candidate_id, platform_item_id,
-				kind, visibility, url, title, description, published_at_ms, metadata_json, received_at_ms
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(principal_id, source_id, account_id, candidate_id) DO UPDATE SET
-				kind = excluded.kind, visibility = excluded.visibility, url = excluded.url, title = excluded.title,
-				description = excluded.description, published_at_ms = excluded.published_at_ms,
-				metadata_json = excluded.metadata_json, received_at_ms = excluded.received_at_ms`,
-			principalID, sourceID, accountID, candidateID, item.PlatformItemID,
-			item.Kind, item.Visibility, item.URL, item.Title, item.Description, publishedAt, string(item.Metadata), nowMs)
-		if err != nil {
-			return sourceapi.BatchReceipt{}, err
-		}
-		receipt.ItemIDs = append(receipt.ItemIDs, candidateID)
+	receipt, err := upsertCandidatesTx(ctx, tx, principalID, sourceID, accountID, batch.Items, nowMs)
+	if err != nil {
+		return sourceapi.BatchReceipt{}, err
 	}
+	receipt.ReceiptID = receiptID
 	if err := saveIdempotencyReceipt(ctx, tx, principalID, sourceID, accountID, "candidates", batch.IdempotencyKey, requestHash, receipt, nowMs); err != nil {
 		return sourceapi.BatchReceipt{}, err
 	}
@@ -299,6 +271,25 @@ func upsertCandidatesTx(ctx context.Context, tx *sql.Tx, principalID, sourceID, 
 			item.Kind, item.Visibility, item.URL, item.Title, item.Description, publishedAt, string(item.Metadata), nowMs)
 		if err != nil {
 			return sourceapi.BatchReceipt{}, err
+		}
+		if sourceID == "bilibili" {
+			topics := rec.CandidateTopics(item.Metadata)
+			if len(topics) > 0 {
+				// A later history sync may supply the actual video category for
+				// an event whose original projection had no taxonomy.
+				raw, err := json.Marshal(topics)
+				if err != nil {
+					return sourceapi.BatchReceipt{}, err
+				}
+				if _, err := tx.ExecContext(ctx, `
+					UPDATE learning_evidence SET topics_json = ?
+					WHERE principal_id = ? AND source_id = 'bilibili' AND account_id = ?
+						AND candidate_id = ? AND source_sequence IS NOT NULL
+						AND retracted_at_ms = 0 AND coalesce(json_array_length(topics_json), 0) = 0`,
+					string(raw), principalID, accountID, candidateID); err != nil {
+					return sourceapi.BatchReceipt{}, err
+				}
+			}
 		}
 		receipt.ItemIDs = append(receipt.ItemIDs, candidateID)
 	}

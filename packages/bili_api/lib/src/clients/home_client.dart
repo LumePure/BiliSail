@@ -587,10 +587,17 @@ final class HomeClient {
       );
     }
     // Favorite resources identify the archive with `id`, unlike feed `aid`.
-    return _video({...m, 'aid': m['aid'] ?? m['id']});
+    return _video({
+      ...m,
+      'aid': m['aid'] ?? m['id'],
+    }, description: _text(m['intro']) ?? '');
   }
 
-  static ApiHomeEntry _video(Object? item, {bool allowUnavailable = false}) {
+  static ApiHomeEntry _video(
+    Object? item, {
+    bool allowUnavailable = false,
+    String description = '',
+  }) {
     final m = _map(item);
     final rawBvid = _text(m['bvid']);
     final bvid =
@@ -613,6 +620,7 @@ final class HomeClient {
       coverUrl: _uri(m['pic'] ?? m['cover']),
       cover43Url: _uri(m['cover43']),
       subtitle: bvid == null ? '内容已失效或不支持在此播放' : _text(owner?['name']) ?? '',
+      description: description,
       authorName: _text(owner?['name']) ?? '',
       authorMid: _positiveId(owner?['mid']),
       duration: Duration(seconds: _number(m['duration']) ?? 0),

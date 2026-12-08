@@ -628,6 +628,7 @@ BiliSailSourceCandidate _historyCandidate(WatchHistoryEntry entry) {
         if (videoCandidate == null) ...{
           'authorName': video?.author ?? entry.author,
           'authorMid': ?video?.authorId?.value,
+          'categoryName': ?video?.categoryName,
           'durationMs': ?video?.duration.inMilliseconds,
         },
         'watchedAtMs': entry.watchedAt.millisecondsSinceEpoch,
