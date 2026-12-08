@@ -3,7 +3,6 @@ package recommendation
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"math"
 	"slices"
 	"sort"
@@ -442,11 +441,8 @@ func (s *Service) applySignals(ctx context.Context, scope profile.Scope, entries
 			}
 		}
 		values, err := signal.provider.Score(ctx, scope, copyEntries(candidates))
-		if errors.Is(err, context.Canceled) {
-			return context.Canceled
-		}
-		if err != nil || ctx.Err() != nil {
-			return failed(signal.name)
+		if err := providerOutcome(ctx, signal.name, err); err != nil {
+			return err
 		}
 		for id, v := range values {
 			i, ok := ids[id]
@@ -469,8 +465,8 @@ func applySemanticSignal(ctx context.Context, scope profile.Scope, candidates []
 	for _, account := range run.Accounts {
 		accountScope := profile.Scope{Principal: scope.Principal, Source: account.Source, Account: account.Account}
 		part, err := provider.EmbeddingCoverage(ctx, accountScope)
-		if err != nil {
-			return failed("embeddings")
+		if err := providerOutcome(ctx, "embeddings", err); err != nil {
+			return err
 		}
 		coverage.Total += part.Total
 		coverage.Indexed += part.Indexed
@@ -501,11 +497,8 @@ func applySemanticSignal(ctx context.Context, scope profile.Scope, candidates []
 			continue
 		}
 		values, err := scorer.Score(ctx, accountScope, copyEntries(group))
-		if errors.Is(err, context.Canceled) {
-			return context.Canceled
-		}
-		if err != nil || ctx.Err() != nil {
-			return failed("embeddings")
+		if err := providerOutcome(ctx, "embeddings", err); err != nil {
+			return err
 		}
 		for id, value := range values {
 			i, ok := positions[id]
@@ -597,11 +590,8 @@ func (s *Service) direct(ctx context.Context, scope profile.Scope, entries []Ent
 }
 func directorPick(ctx context.Context, d Director, scope profile.Scope, stage string, prefix []string, items []Entry, take int) ([]Entry, error) {
 	ids, err := d.Order(ctx, DirectorRequest{Scope: scope, Stage: stage, Items: copyEntries(items), Prefix: prefix, Take: take})
-	if errors.Is(err, context.Canceled) {
-		return nil, context.Canceled
-	}
-	if err != nil || ctx.Err() != nil {
-		return nil, failed(stage)
+	if err := providerOutcome(ctx, stage, err); err != nil {
+		return nil, err
 	}
 	if len(ids) != take {
 		return nil, invalidProvider(stage)

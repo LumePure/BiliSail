@@ -54,11 +54,12 @@ type RedactedConfig struct {
 }
 
 type openAIClient struct {
-	config  RoleConfig
-	baseURL string
-	client  *http.Client
-	timeout time.Duration
-	local   bool
+	config           RoleConfig
+	baseURL          string
+	client           *http.Client
+	timeout          time.Duration
+	local            bool
+	deepSeekOfficial bool
 }
 
 type chatMessage struct {
@@ -162,10 +163,11 @@ func newOpenAIClient(config RoleConfig, timeout time.Duration) (*openAIClient, e
 		transport = loopbackTransport
 	}
 	return &openAIClient{
-		config:  config,
-		baseURL: baseURL,
-		timeout: timeout,
-		local:   local,
+		config:           config,
+		baseURL:          baseURL,
+		timeout:          timeout,
+		local:            local,
+		deepSeekOfficial: u.Scheme == "https" && strings.EqualFold(u.Hostname(), "api.deepseek.com"),
 		client: &http.Client{
 			Timeout:   timeout,
 			Transport: transport,
@@ -225,6 +227,12 @@ func (c *openAIClient) chat(ctx context.Context, messages []chatMessage, jsonMod
 	body := map[string]any{"model": c.config.Model, "messages": messages}
 	if jsonMode {
 		body["response_format"] = map[string]string{"type": "json_object"}
+		// DeepSeek enables thinking by default. These calls select from a
+		// bounded schema, so use its documented non-thinking mode.
+		if c.deepSeekOfficial {
+			body["thinking"] = map[string]string{"type": "disabled"}
+			body["max_tokens"] = 2048
+		}
 	}
 	request, err := c.newRequest(ctx, c.endpoint("chat/completions"), body)
 	if err != nil {
@@ -239,7 +247,10 @@ func (c *openAIClient) chat(ctx context.Context, messages []chatMessage, jsonMod
 		return "", providerHTTPError(response)
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxAPIResponseBytes+1))
-	if err != nil || len(data) > maxAPIResponseBytes {
+	if err != nil {
+		return "", providerError(err, c.timeout)
+	}
+	if len(data) > maxAPIResponseBytes {
 		return "", sourceapi.Error(502, "ai_invalid_response", "model response exceeded the configured limit")
 	}
 	var result struct {
@@ -250,11 +261,14 @@ func (c *openAIClient) chat(ctx context.Context, messages []chatMessage, jsonMod
 			} `json:"message"`
 		} `json:"choices"`
 	}
-	if err := json.Unmarshal(data, &result); err != nil || len(result.Choices) != 1 || strings.TrimSpace(result.Choices[0].Message.Content) == "" {
+	if err := json.Unmarshal(data, &result); err != nil || len(result.Choices) != 1 {
 		return "", sourceapi.Error(502, "ai_invalid_response", "model returned an invalid chat response")
 	}
 	if reason := result.Choices[0].FinishReason; reason != "" && reason != "stop" {
 		return "", sourceapi.Error(502, "ai_incomplete_response", "model did not finish the response")
+	}
+	if strings.TrimSpace(result.Choices[0].Message.Content) == "" {
+		return "", sourceapi.Error(502, "ai_invalid_response", "model returned no final answer")
 	}
 	return result.Choices[0].Message.Content, nil
 }
@@ -356,7 +370,10 @@ func (c *openAIClient) embed(ctx context.Context, texts []string) ([][]float32, 
 		return nil, providerHTTPError(response)
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxAPIResponseBytes+1))
-	if err != nil || len(data) > maxAPIResponseBytes {
+	if err != nil {
+		return nil, providerError(err, c.timeout)
+	}
+	if len(data) > maxAPIResponseBytes {
 		return nil, sourceapi.Error(502, "ai_invalid_response", "embedding response exceeded the configured limit")
 	}
 	var result struct {
@@ -402,6 +419,18 @@ func (c *openAIClient) embed(ctx context.Context, texts []string) ([][]float32, 
 
 func providerHTTPError(response *http.Response) error {
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxAPIErrorBytes))
+	switch response.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return sourceapi.Error(502, "ai_provider_auth", "model service rejected the credentials or model access")
+	case http.StatusPaymentRequired:
+		return sourceapi.Error(503, "ai_provider_billing", "model service requires a balance or quota")
+	case http.StatusTooManyRequests:
+		return sourceapi.Error(503, "ai_provider_rate_limited", "model service rate limit was reached")
+	case http.StatusNotFound:
+		return sourceapi.Error(502, "ai_provider_not_found", "model endpoint or model name was not found")
+	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+		return sourceapi.Error(502, "ai_provider_rejected", "model service did not accept the request parameters")
+	}
 	if response.StatusCode >= 300 && response.StatusCode < 400 {
 		return sourceapi.Error(502, "ai_provider_failed", "model service attempted a redirect")
 	}
@@ -413,7 +442,7 @@ func providerError(err error, timeout time.Duration) error {
 		return context.Canceled
 	}
 	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Timeout() {
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
 		return sourceapi.Error(504, "ai_provider_timeout", fmt.Sprintf("model request exceeded %d seconds", int(timeout.Seconds())))
 	}
 	return sourceapi.Error(502, "ai_provider_failed", "model service could not be reached")
@@ -423,13 +452,16 @@ func (c *openAIClient) testChat(ctx context.Context) error {
 	call, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	content, err := c.chat(call, []chatMessage{
-		{Role: "system", Content: "Reply with exactly OK. Do not include any other text."},
-		{Role: "user", Content: "Connection check."},
-	}, false)
+		{Role: "system", Content: `Return one JSON object only: {"ok":true}.`},
+		{Role: "user", Content: "Check JSON output."},
+	}, true)
 	if err != nil {
 		return err
 	}
-	if !strings.Contains(strings.ToLower(content), "ok") {
+	var probe struct {
+		OK bool `json:"ok"`
+	}
+	if json.Unmarshal([]byte(content), &probe) != nil || !probe.OK {
 		return sourceapi.Error(502, "ai_invalid_response", "chat model did not return a valid check response")
 	}
 	return nil

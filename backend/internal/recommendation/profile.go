@@ -306,8 +306,8 @@ func (s *Service) Rebuild(ctx context.Context, p sourceapi.Principal, scope prof
 	call, cancel := context.WithTimeout(ctx, ModelInferenceBudget)
 	defer cancel()
 	inference, err := config.providers.Profile.Infer(call, InferenceRequest{Scope: scope, Evidence: active})
-	if err != nil || call.Err() != nil {
-		return profile.View{}, failed("profile model")
+	if err := providerOutcome(call, "profile model", err); err != nil {
+		return profile.View{}, err
 	}
 	if err := validateInference(inference, active); err != nil {
 		return profile.View{}, err

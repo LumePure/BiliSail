@@ -82,8 +82,8 @@ func (s *Service) proposeWithModel(ctx context.Context, scope profile.Scope, bas
 	call, cancel := context.WithTimeout(ctx, ModelInferenceBudget)
 	defer cancel()
 	inferred, err := model.InferProbes(call, ProbeInferenceRequest{Scope: scope, Profile: basis.view, Evidence: evidence})
-	if err != nil || call.Err() != nil {
-		return nil, failed("probe model")
+	if err := providerOutcome(call, "probe model", err); err != nil {
+		return nil, err
 	}
 	if len(inferred) > 2 {
 		return nil, invalidProvider("probe model")

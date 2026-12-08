@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../bilisail_source/data_adapter.dart';
-import '../../../core/network/go_backend_api_client.dart';
+import '../../../core/network/ai_api_errors.dart';
 import '../../../domain/request_cancellation.dart';
 import '../../../shared/ui/workspace_link.dart';
 import '../domain/bili_ai.dart';
@@ -13,20 +13,6 @@ import 'bili_recommendation_library.dart';
 typedef PrepareAiAccount = Future<void> Function(
   RequestCancellation cancellation,
 );
-
-String aiActionError(Object error) => switch (error) {
-  GoBackendApiException(code: 'embedding_index_not_ready') =>
-    '内容向量还在生成。可以到「语义搜索」看进度，完成后再试。',
-  GoBackendApiException(code: 'ai_provider_timeout' || 'timeout') =>
-    '模型响应超时，请稍后重试。',
-  GoBackendApiException(code: 'ai_provider_failed') => '模型服务未完成请求。请到设置页测试连接。',
-  GoBackendApiException(
-    code: 'ai_not_configured' || 'embedding_not_configured',
-  ) =>
-    '请先在设置中配置并测试所需模型。',
-  GoBackendApiException(:final message) => message,
-  _ => '本机 AI 服务暂时无法完成这个操作，请重试。',
-};
 
 void openAiResult(BuildContext context, String url) {
   final uri = Uri.tryParse(url);

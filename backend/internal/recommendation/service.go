@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"regexp"
 	"slices"
@@ -73,6 +74,22 @@ func unavailable(name string) error {
 }
 func failed(name string) error {
 	return sourceapi.Error(http.StatusBadGateway, "provider_failed", name+" did not complete")
+}
+
+func providerOutcome(ctx context.Context, name string, err error) error {
+	if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	if e, ok := sourceapi.AsAPIError(err); ok {
+		return e
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		return sourceapi.Error(http.StatusGatewayTimeout, "ai_provider_timeout", name+" exceeded its deadline")
+	}
+	if err != nil {
+		return failed(name)
+	}
+	return nil
 }
 func invalidProvider(name string) error {
 	return sourceapi.Error(http.StatusBadGateway, "invalid_provider_result", name+" returned an invalid result")

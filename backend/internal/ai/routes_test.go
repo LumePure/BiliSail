@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -286,6 +287,61 @@ func TestSSECommitReplayAndCancellation(t *testing.T) {
 	items, _, err := h.store.AIChatConversations(t.Context(), scope, "", 20)
 	if err != nil || len(items) != 1 || items[0].LastMessage != "答案" {
 		t.Fatalf("conversations = %+v; err = %v", items, err)
+	}
+}
+
+func TestModelProfilePreservesLastGoodResultAndReportsProviderError(t *testing.T) {
+	var calls atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Messages []chatMessage `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len(request.Messages) != 2 {
+			t.Errorf("invalid model request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var input struct {
+			Evidence []profile.Evidence `json:"evidence"`
+		}
+		if err := json.Unmarshal([]byte(request.Messages[1].Content), &input); err != nil || len(input.Evidence) == 0 {
+			t.Errorf("invalid model evidence: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var content string
+		switch calls.Add(1) {
+		case 1:
+			content = fmt.Sprintf(`{"layers":{"core":{"portrait":"retained profile"}},"evidenceIds":{"core":[%q]}}`, input.Evidence[0].ID)
+		case 2:
+			content = `{"unexpected":true}`
+		default:
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte("private upstream body"))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{
+			"finish_reason": "stop", "message": map[string]string{"content": content},
+		}}})
+	}))
+	defer provider.Close()
+	h := newRouteHarness(t, RoleConfig{})
+	addCandidates(t, h)
+	if _, err := h.store.IngestEvents(t.Context(), "owner", bilibili.SourceID, "bilibili-42", sourceapi.EventBatch{
+		IdempotencyKey: "with-evidence",
+		Items:          []sourceapi.EventInput{{PlatformEventID: "liked", CandidateID: "bilibili:a", EventType: "interaction", OccurredAtMs: 10, Metadata: json.RawMessage(`{"action":"like"}`)}},
+	}, 20); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.service.SetConfig(t.Context(), RuntimeConfig{Chat: RoleConfig{BaseURL: provider.URL, Model: "chat"}}); err != nil {
+		t.Fatal(err)
+	}
+	assertCall(t, h, http.MethodPost, accountPath+"/profile/rebuild", `{"model":true}`, 200, "retained profile")
+	assertCall(t, h, http.MethodPost, accountPath+"/profile/rebuild", `{"model":true}`, 502, "invalid_provider_result")
+	assertCall(t, h, http.MethodGet, accountPath+"/profile", "", 200, "retained profile")
+	response := assertCall(t, h, http.MethodPost, accountPath+"/profile/rebuild", `{"model":true}`, 503, "ai_provider_rate_limited")
+	if strings.Contains(response.Body.String(), "private upstream body") {
+		t.Fatal("response leaked upstream error body")
 	}
 }
 

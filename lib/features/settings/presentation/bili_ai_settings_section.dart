@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/network/ai_api_errors.dart';
+import '../../../core/network/go_backend_api_client.dart';
 import '../../../domain/bili_ai_settings.dart';
 import '../../../shared/ui/app_notice.dart';
 import '../application/bili_ai_settings_controller.dart';
@@ -415,7 +417,7 @@ final class _BiliAiSettingsSectionState
   }
 
   static String _safeMessage(Object error) => switch (error) {
-    BiliAiFeatureUnavailable() => error.toString(),
+    GoBackendApiException() => aiActionError(error),
     _ => error.toString(),
   };
 }

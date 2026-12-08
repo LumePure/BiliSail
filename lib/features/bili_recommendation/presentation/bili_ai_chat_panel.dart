@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../bilisail_source/data_adapter.dart';
+import '../../../core/network/ai_api_errors.dart';
 import '../../../core/network/go_backend_api_client.dart';
 import '../../../domain/request_cancellation.dart';
 import '../domain/bili_ai.dart';

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../bilisail_source/data_adapter.dart';
+import '../../../core/network/ai_api_errors.dart';
 import '../../../core/network/go_backend_api_client.dart';
 import '../../../core/platform/go_backend_process.dart';
 import '../../../domain/app_failure.dart';
@@ -909,7 +910,7 @@ final class BiliRecommendationController
   }
 
   static String _message(Object error) {
-    if (error is GoBackendApiException) return error.message;
+    if (error is GoBackendApiException) return aiActionError(error);
     if (error is BiliSailSourceFailure) return error.message;
     if (error is AppFailure) return error.message;
     return '本机推荐暂时不可用，请稍后重试';

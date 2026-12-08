@@ -6,12 +6,66 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/CKopoer/BiliSail/backend/sourceapi"
 )
+
+func TestDeepSeekStructuredRequestUsesNonThinkingMode(t *testing.T) {
+	var body struct {
+		Model    string            `json:"model"`
+		Thinking map[string]string `json:"thinking"`
+		Format   map[string]string `json:"response_format"`
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{}"},"finish_reason":"stop"}]}`))
+	}))
+	defer server.Close()
+	client, err := newOpenAIClient(RoleConfig{BaseURL: "https://api.deepseek.com/v1", Model: "deepseek-flash"}, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.client.Transport = chatTestTransport(func(r *http.Request) (*http.Response, error) {
+		copy := r.Clone(r.Context())
+		copy.URL.Scheme, copy.URL.Host = target.Scheme, target.Host
+		return http.DefaultTransport.RoundTrip(copy)
+	})
+	if _, err := client.chat(t.Context(), []chatMessage{{Role: "user", Content: "Return a JSON object."}}, true); err != nil {
+		t.Fatal(err)
+	}
+	if body.Model != "deepseek-flash" || body.Thinking["type"] != "disabled" || body.Format["type"] != "json_object" {
+		t.Fatalf("structured request = %+v", body)
+	}
+}
+
+type chatTestTransport func(*http.Request) (*http.Response, error)
+
+func (f chatTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestChatReportsTruncationWhenFinalContentIsEmpty(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":null,"reasoning_content":"private thoughts"},"finish_reason":"length"}]}`))
+	}))
+	defer server.Close()
+	client, err := newOpenAIClient(RoleConfig{BaseURL: server.URL, Model: "test"}, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.chat(t.Context(), nil, true)
+	if apiErr, ok := sourceapi.AsAPIError(err); !ok || apiErr.Code != "ai_incomplete_response" || strings.Contains(err.Error(), "private thoughts") {
+		t.Fatalf("got %v instead of a safe truncation error", err)
+	}
+}
 
 func TestValidateBaseURLKeepsCredentialsOutOfURL(t *testing.T) {
 	for _, test := range []struct {
