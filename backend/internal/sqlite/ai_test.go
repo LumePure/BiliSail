@@ -99,7 +99,7 @@ func TestChatCommitIsAtomicScopedAndIdempotent(t *testing.T) {
 	related := json.RawMessage(`[ {"candidateId":"demo:video-1","title":"Semantic video"} ]`)
 	result, replayed, err := store.CommitAIChatTurn(
 		ctx, scope, "request-1", "fingerprint", "conversation-1", "user-1", "assistant-1", "Question",
-		true, "What should I watch?", "A semantic match.", related, 10,
+		true, "What should I watch?", "A semantic match.", related, 10, false,
 	)
 	if err != nil || replayed || result.Message.ID != "assistant-1" || result.Message.Content != "A semantic match." {
 		t.Fatalf("chat result=%+v replayed=%v error=%v", result, replayed, err)
@@ -109,7 +109,7 @@ func TestChatCommitIsAtomicScopedAndIdempotent(t *testing.T) {
 		t.Fatalf("stored request=%+v fingerprint=%q found=%v error=%v", replay, fingerprint, found, err)
 	}
 	if _, _, err := store.CommitAIChatTurn(ctx, scope, "request-1", "other", "conversation-1", "u2", "a2", "",
-		false, "different question", "different answer", related, 11); err == nil {
+		false, "different question", "different answer", related, 11, true); err == nil {
 		t.Fatal("request ID reused for different content")
 	}
 	messages, _, err := store.AIChatMessages(ctx, scope, "conversation-1", 0, 10)

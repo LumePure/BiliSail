@@ -419,7 +419,7 @@ func (s *Service) signals(config *serviceConfig) []signalConfig {
 		{f.Embeddings, "embeddings", p.Embeddings}, {f.Danmaku, "danmaku", p.Danmaku}}
 }
 func (s *Service) applySignals(ctx context.Context, scope profile.Scope, entries []Entry, run *Run, config *serviceConfig) error {
-	ctx, cancel := context.WithTimeout(ctx, modelBudget)
+	ctx, cancel := context.WithTimeout(ctx, embeddingSignalBudget)
 	defer cancel()
 	candidates := entries[:min(200, len(entries))]
 	if len(candidates) == 0 {
@@ -525,7 +525,7 @@ func (s *Service) direct(ctx context.Context, scope profile.Scope, entries []Ent
 	if len(entries) == 0 {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, modelBudget)
+	ctx, cancel := context.WithTimeout(ctx, DirectorBudget)
 	defer cancel()
 	window := entries[:min(40, len(entries))]
 	order := slices.Clone(window)
@@ -574,8 +574,22 @@ func (s *Service) direct(ctx context.Context, scope profile.Scope, entries []Ent
 	if config.features.DirectorMode == "shadow" {
 		run.ShadowOrder = entryIDs(order)
 	} else {
+		publicOnly := false
+		if director, ok := config.providers.Agent.(interface{ IncludesPrivate() bool }); ok && config.features.DirectorStrategy == "agent_only" {
+			publicOnly = !director.IncludesPrivate()
+		}
+		nPublic := 0
+		if publicOnly {
+			for _, entry := range order {
+				if entry.Candidate.Visibility == "public" {
+					nPublic++
+				}
+			}
+		}
 		for i := range order {
-			order[i].Reasons = append(order[i].Reasons, Reason{Code: "director", Detail: config.features.DirectorStrategy})
+			if !publicOnly || (order[i].Candidate.Visibility == "public" && nPublic >= 2) {
+				order[i].Reasons = append(order[i].Reasons, Reason{Code: "director", Detail: config.features.DirectorStrategy})
+			}
 		}
 		copy(window, order)
 	}

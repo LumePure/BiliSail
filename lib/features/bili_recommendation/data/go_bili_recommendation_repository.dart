@@ -127,6 +127,7 @@ final class GoBiliRecommendationRepository
         'idempotencyKey': _requestKey(),
       },
       cancellation: cancellation,
+      responseTimeout: const Duration(seconds: 105),
     );
     final runId = _requiredString(run['id'], 'run.id');
     final page = await _client.request(
@@ -356,6 +357,7 @@ final class GoBiliRecommendationRepository
       '${_accountPath(account)}/profile/rebuild',
       body: model ? const {'model': true} : const {},
       cancellation: cancellation,
+      responseTimeout: Duration(seconds: model ? 70 : 10),
     );
     return _loadProfileWithEvidence(account, cancellation);
   }
@@ -371,6 +373,7 @@ final class GoBiliRecommendationRepository
       '${_accountPath(account)}/profile/probes:generate',
       body: model ? const {'mode': 'model'} : const {},
       cancellation: cancellation,
+      responseTimeout: Duration(seconds: model ? 70 : 10),
     );
     return _loadProfileWithEvidence(account, cancellation);
   }

@@ -160,6 +160,85 @@ void main() {
     },
   );
 
+  test('an interrupted stream keeps the last usable event and reports a retryable error', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    const event = 'id: 2\nevent: delta\ndata: {"text":"first part"}\n\n';
+    final sent = Completer<void>();
+    server.listen((request) async {
+      final socket = await request.response.detachSocket(writeHeaders: false);
+      socket.write(
+        'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n'
+        'Content-Length: ${event.length + 500}\r\nConnection: close\r\n\r\n$event',
+      );
+      await socket.flush();
+      await sent.future;
+      await socket.close();
+    });
+    final client = GoBackendApiClient(
+      baseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+      bearerToken: 'private-backend-token',
+    );
+    addTearDown(client.close);
+    addTearDown(() {
+      if (!sent.isCompleted) sent.complete();
+    });
+    final stream = StreamIterator(
+      client.openEventStream(
+        'POST',
+        '/api/v1/sources/bilibili/accounts/42/chat/stream',
+      ),
+    );
+    addTearDown(stream.cancel);
+    expect(await stream.moveNext(), isTrue);
+    expect(stream.current.id, '2');
+    sent.complete();
+    await expectLater(
+      stream.moveNext(),
+      throwsA(
+        isA<GoBackendApiException>().having(
+          (error) => error.code,
+          'code',
+          'stream_disconnected',
+        ),
+      ),
+    );
+  });
+
+  test(
+    'malformed SSE data is delivered to the subscriber as a typed error',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        final response = request.response;
+        response.headers.contentType = ContentType('text', 'event-stream');
+        response.write('id: 1\nevent: delta\ndata: {malformed}\n\n');
+        await response.close();
+      });
+      final client = GoBackendApiClient(
+        baseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+        bearerToken: 'private-backend-token',
+      );
+      addTearDown(client.close);
+      await expectLater(
+        client
+            .openEventStream(
+              'POST',
+              '/api/v1/sources/bilibili/accounts/42/chat/stream',
+            )
+            .toList(),
+        throwsA(
+          isA<GoBackendApiException>().having(
+            (error) => error.code,
+            'code',
+            'invalid_response',
+          ),
+        ),
+      );
+    },
+  );
+
   test('stream error envelopes do not expose response details', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));

@@ -21,6 +21,8 @@ for pattern, handler := range recommendationapi.Routes(svc, authenticator) {
 
 `bilisaild` 将 `Routes` 挂到主 mux，推荐和来源接口共用同一 SQLite。签发端通过 `sourceapi.Principal.RecommendationProfile` 授予推荐和画像权限。所有推荐和画像路由（含配置查询）对缺少权限的 Bearer 返回 `403 recommendation_profile_denied`，对无效凭据返回 401。业务层同时检查主体、`AllowedSources` 与账号归属。候选和行为读写继续使用 [来源 API](source-api-v1.md)，扩展使用独立的配对会话。
 
+创建推荐轮次最多 100 秒，其中向量评分最多 25 秒、模型导演最多 60 秒。显式模型画像重建和模型探针生成各最多 65 秒，其中模型推理最多 55 秒。确定性画像重建、规则探针和其他推荐 API 仍为 10 秒。
+
 ## 一次换批、续页和反馈
 
 下文 `A` 为 `/api/v1/sources/{source}/accounts/{account}`，`R` 为 `A/recommendations`。所有读取均需认证。创建轮次、记录曝光与写反馈分别调用；预取不会算作曝光。

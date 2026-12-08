@@ -156,6 +156,21 @@ func profileText(view profile.View) string {
 	return truncateBytes(strings.Join(parts, "\n"), maxEmbeddingBytes)
 }
 
+// Remote prompts receive the declared theme summary, not arbitrary profile
+// prose created by a previous model or pasted into a local profile field.
+func modelProfileText(view profile.View, local bool) string {
+	if local {
+		return profileText(view)
+	}
+	var topics []string
+	for _, topic := range view.Interests {
+		if topic.Polarity == "prefer" && topic.State != "archived" && topic.Weight > 0 {
+			topics = append(topics, normalizedText(topic.Name))
+		}
+	}
+	return truncateBytes(strings.Join(topics, "、"), maxEmbeddingBytes)
+}
+
 func cosineSimilarity(a, b []float32) float64 {
 	if len(a) == 0 || len(a) != len(b) {
 		return 0

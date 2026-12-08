@@ -79,7 +79,7 @@ func (s *Service) proposeWithModel(ctx context.Context, scope profile.Scope, bas
 	if len(evidence) == 0 {
 		return nil, conflict("no_profile_evidence", "no active evidence is available for inference")
 	}
-	call, cancel := context.WithTimeout(ctx, modelBudget)
+	call, cancel := context.WithTimeout(ctx, ModelInferenceBudget)
 	defer cancel()
 	inferred, err := model.InferProbes(call, ProbeInferenceRequest{Scope: scope, Profile: basis.view, Evidence: evidence})
 	if err != nil || call.Err() != nil {

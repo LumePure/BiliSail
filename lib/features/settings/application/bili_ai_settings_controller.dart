@@ -51,13 +51,16 @@ final class BiliAiSettingsController
       state = AsyncError(unavailable, StackTrace.current);
       throw unavailable;
     }
-    state = const AsyncLoading();
+    final previous = state;
+    if (!previous.hasValue) state = const AsyncLoading();
     try {
       final snapshot = await action(repository);
       if (ref.mounted) state = AsyncData(snapshot);
       return snapshot;
     } on Object catch (error, stack) {
-      if (ref.mounted) state = AsyncError(error, stack);
+      if (ref.mounted) {
+        state = previous.hasValue ? previous : AsyncError(error, stack);
+      }
       Error.throwWithStackTrace(error, stack);
     }
   }

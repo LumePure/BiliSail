@@ -98,7 +98,7 @@ type chatContext struct {
 	view               profile.View
 }
 
-func (s *Service) prepareChatContext(ctx context.Context, scope profile.Scope, input chatInput) (chatContext, error) {
+func (s *Service) prepareChatContext(ctx context.Context, scope profile.Scope, input chatInput, client *openAIClient) (chatContext, error) {
 	requestFingerprint := requestFingerprint(map[string]string{"conversationId": input.ConversationID, "message": input.Message})
 	createConversation := input.ConversationID == ""
 	if createConversation {
@@ -110,12 +110,12 @@ func (s *Service) prepareChatContext(ctx context.Context, scope profile.Scope, i
 	}
 	var messages []sqlite.AIChatMessage
 	if !createConversation {
-		messages, err = s.store.AIChatContext(ctx, scope, input.ConversationID, 8)
+		messages, err = s.store.AIChatContext(ctx, scope, input.ConversationID, 8, client.local)
 		if err != nil {
 			return chatContext{}, err
 		}
 	}
-	matches, progress, err := s.searchIndex(ctx, scope, input.Message, 8)
+	matches, progress, err := s.searchIndex(ctx, scope, input.Message, 8, client.local)
 	if err != nil {
 		return chatContext{}, err
 	}
@@ -151,13 +151,13 @@ func (s *Service) chatTurn(w http.ResponseWriter, r *http.Request, scope profile
 		}
 		return http.StatusOK, result, nil
 	}
-	client, err := s.chatClient()
+	client, err := s.chatClient(chatRequestBudget)
 	if err != nil {
 		return 0, nil, err
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), chatRequestBudget)
 	defer cancel()
-	prepared, err := s.prepareChatContext(ctx, scope, input)
+	prepared, err := s.prepareChatContext(ctx, scope, input, client)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -181,7 +181,7 @@ func (s *Service) generateChatTurn(ctx context.Context, client *openAIClient, sc
 	for _, candidate := range prepared.candidates {
 		candidates = append(candidates, chatCandidate{ID: candidate.CandidateID, Text: truncateBytes(candidateText(candidate), 1200)})
 	}
-	contextPayload, _ := json.Marshal(map[string]any{"question": input.Message, "profile": profileText(prepared.view), "candidates": candidates})
+	contextPayload, _ := json.Marshal(map[string]any{"question": input.Message, "profile": modelProfileText(prepared.view, client.local), "candidates": candidates})
 	messages := toChatMessages(system, prepared.prior, string(contextPayload))
 	var answer strings.Builder
 	if emit != nil {
@@ -215,7 +215,7 @@ func (s *Service) generateChatTurn(ctx context.Context, client *openAIClient, sc
 	}
 	result, replayed, err := s.store.CommitAIChatTurn(ctx, scope, input.RequestID, prepared.requestFingerprint,
 		prepared.conversationID, userMessageID, assistantMessageID, firstLine(input.Message), prepared.createConversation,
-		input.Message, content, related, created)
+		input.Message, content, related, created, !client.local)
 	if err != nil {
 		return sqlite.AIChatResult{}, false, err
 	}
@@ -343,7 +343,7 @@ func (s *Service) chatStream(w http.ResponseWriter, r *http.Request, scope profi
 			s.streamMu.Unlock()
 			return 0, nil, sourceapi.Error(409, "chat_stream_expired", "chat was not saved; send it again with a new request ID")
 		}
-		client, err := s.chatClient()
+		client, err := s.chatClient(chatRequestBudget)
 		if err != nil {
 			s.streamMu.Unlock()
 			return 0, nil, err
@@ -418,7 +418,7 @@ func (s *Service) runChatStream(ctx context.Context, key string, scope profile.S
 		state.wake = make(chan struct{})
 		return nil
 	}
-	prepared, err := s.prepareChatContext(ctx, scope, input)
+	prepared, err := s.prepareChatContext(ctx, scope, input, client)
 	terminal := chatEvent{Event: "cancelled", Data: map[string]string{"requestId": input.RequestID}}
 	if err == nil {
 		err = emit(chatEvent{Event: "start", Data: map[string]string{"conversationId": prepared.conversationID, "requestId": input.RequestID}})

@@ -303,7 +303,7 @@ func (s *Service) Rebuild(ctx context.Context, p sourceapi.Principal, scope prof
 	if len(active) == 0 {
 		return profile.View{}, conflict("no_profile_evidence", "no active evidence is available for inference")
 	}
-	call, cancel := context.WithTimeout(ctx, modelBudget)
+	call, cancel := context.WithTimeout(ctx, ModelInferenceBudget)
 	defer cancel()
 	inference, err := config.providers.Profile.Infer(call, InferenceRequest{Scope: scope, Evidence: active})
 	if err != nil || call.Err() != nil {

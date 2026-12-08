@@ -24,7 +24,9 @@ const (
 	maxRankPoolPerAccount     = 400
 	maxCandidatesPerAccount   = 2000
 	maxCandidateSnapshotBytes = 16 * 1024 * 1024
-	modelBudget               = 8 * time.Second
+	embeddingSignalBudget     = 25 * time.Second
+	DirectorBudget            = 60 * time.Second
+	ModelInferenceBudget      = 55 * time.Second
 )
 
 var sourcePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)

@@ -16,10 +16,10 @@ func currentVector(candidate sourceapi.Candidate, record sqlite.CandidateEmbeddi
 	return record.Dimensions > 0 && record.ContentFingerprint == contentFingerprint(candidateText(candidate))
 }
 
-func (s *Service) readCoverage(ctx context.Context, scope profile.Scope, fingerprint string) (rec.EmbeddingCoverage, int, error) {
+func (s *Service) readCoverage(ctx context.Context, scope profile.Scope, fingerprint string, includePrivate bool) (rec.EmbeddingCoverage, int, error) {
 	var coverage rec.EmbeddingCoverage
 	var dimensions int
-	_, err := s.store.VisitCandidateEmbeddings(ctx, scope, fingerprint, "", -1, false, func(candidate sourceapi.Candidate, record sqlite.CandidateEmbedding) error {
+	_, err := s.store.VisitCandidateEmbeddings(ctx, scope, fingerprint, "", -1, false, includePrivate, func(candidate sourceapi.Candidate, record sqlite.CandidateEmbedding) error {
 		coverage.Total++
 		if currentVector(candidate, record) {
 			coverage.Indexed++
@@ -52,7 +52,7 @@ func (s *Service) indexStatus(ctx context.Context, scope profile.Scope, client *
 	}
 	s.mu.Unlock()
 
-	coverage, dimensions, err := s.readCoverage(ctx, scope, fingerprint)
+	coverage, dimensions, err := s.readCoverage(ctx, scope, fingerprint, client.local)
 	if err != nil {
 		return rec.EmbeddingCoverage{}, sqlite.EmbeddingJob{}, err
 	}
@@ -140,7 +140,7 @@ func (s *Service) buildIndex(ctx context.Context, cancel context.CancelFunc, key
 		for {
 			type missingVector struct{ id, text string }
 			pending := make([]missingVector, 0, 100)
-			last, err := s.store.VisitCandidateEmbeddings(ctx, scope, fingerprint, after, 100, false, func(candidate sourceapi.Candidate, record sqlite.CandidateEmbedding) error {
+			last, err := s.store.VisitCandidateEmbeddings(ctx, scope, fingerprint, after, 100, false, client.local, func(candidate sourceapi.Candidate, record sqlite.CandidateEmbedding) error {
 				if !currentVector(candidate, record) {
 					pending = append(pending, missingVector{candidate.CandidateID, candidateText(candidate)})
 				}
@@ -192,7 +192,7 @@ func (s *Service) buildIndex(ctx context.Context, cancel context.CancelFunc, key
 				}
 			}
 		}
-		coverage, _, err := s.readCoverage(ctx, scope, fingerprint)
+		coverage, _, err := s.readCoverage(ctx, scope, fingerprint, client.local)
 		if err != nil {
 			fail(err)
 			return

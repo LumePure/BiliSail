@@ -115,7 +115,7 @@ ON CONFLICT(principal_id, source_id, account_id, candidate_id, model_fingerprint
 
 // VisitCandidateEmbeddings walks one consistent SQLite read snapshot. A page
 // limit of -1 walks the entire account while retaining only the current row.
-func (s *Store) VisitCandidateEmbeddings(ctx context.Context, scope profile.Scope, model, after string, limit int, vectors bool, visit func(sourceapi.Candidate, CandidateEmbedding) error) (string, error) {
+func (s *Store) VisitCandidateEmbeddings(ctx context.Context, scope profile.Scope, model, after string, limit int, vectors, includePrivate bool, visit func(sourceapi.Candidate, CandidateEmbedding) error) (string, error) {
 	rows, err := s.db.QueryContext(ctx, `
 SELECT c.candidate_id, c.platform_item_id, c.kind, c.visibility, c.url, c.title, c.description,
        c.published_at_ms, c.metadata_json, c.received_at_ms,
@@ -126,7 +126,8 @@ LEFT JOIN candidate_embeddings e
   ON e.principal_id=c.principal_id AND e.source_id=c.source_id AND e.account_id=c.account_id
   AND e.candidate_id=c.candidate_id AND e.model_fingerprint=? AND length(e.vector)=4*e.dimensions
 WHERE c.principal_id=? AND c.source_id=? AND c.account_id=? AND c.candidate_id>?
-ORDER BY c.candidate_id LIMIT ?`, vectors, model, scope.Principal, scope.Source, scope.Account, after, limit)
+  AND (? OR c.visibility='public')
+ORDER BY c.candidate_id LIMIT ?`, vectors, model, scope.Principal, scope.Source, scope.Account, after, includePrivate, limit)
 	if err != nil {
 		return "", err
 	}
@@ -334,6 +335,7 @@ func (s *Store) CommitAIChatTurn(
 	userContent, assistantContent string,
 	relatedItems json.RawMessage,
 	nowMs int64,
+	externalContext bool,
 ) (AIChatResult, bool, error) {
 	if len(relatedItems) == 0 {
 		relatedItems = json.RawMessage("[]")
@@ -391,18 +393,18 @@ INSERT INTO ai_chat_conversations (
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO ai_chat_messages (
     principal_id, source_id, account_id, conversation_id, sequence, message_id, role, content,
-    related_items_json, created_at_ms
-) VALUES (?, ?, ?, ?, ?, ?, 'user', ?, ?, ?)`,
-		scope.Principal, scope.Source, scope.Account, conversationID, next, userMessageID, userContent, string(userRelated), nowMs); err != nil {
+    related_items_json, created_at_ms, external_context
+) VALUES (?, ?, ?, ?, ?, ?, 'user', ?, ?, ?, ?)`,
+		scope.Principal, scope.Source, scope.Account, conversationID, next, userMessageID, userContent, string(userRelated), nowMs, externalContext); err != nil {
 		return AIChatResult{}, false, err
 	}
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO ai_chat_messages (
     principal_id, source_id, account_id, conversation_id, sequence, message_id, role, content,
-    related_items_json, created_at_ms
-) VALUES (?, ?, ?, ?, ?, ?, 'assistant', ?, ?, ?)`,
+    related_items_json, created_at_ms, external_context
+) VALUES (?, ?, ?, ?, ?, ?, 'assistant', ?, ?, ?, ?)`,
 		scope.Principal, scope.Source, scope.Account, conversationID, next+1, assistantMessageID,
-		assistantContent, string(relatedItems), nowMs); err != nil {
+		assistantContent, string(relatedItems), nowMs, externalContext); err != nil {
 		return AIChatResult{}, false, err
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -485,7 +487,7 @@ ORDER BY sequence DESC LIMIT ?`, scope.Principal, scope.Source, scope.Account, c
 	return items, next, nil
 }
 
-func (s *Store) AIChatContext(ctx context.Context, scope profile.Scope, conversationID string, limit int) ([]AIChatMessage, error) {
+func (s *Store) AIChatContext(ctx context.Context, scope profile.Scope, conversationID string, limit int, includeLocalTurns bool) ([]AIChatMessage, error) {
 	if err := s.RequireAIChatConversation(ctx, scope, conversationID); err != nil {
 		return nil, err
 	}
@@ -493,7 +495,8 @@ func (s *Store) AIChatContext(ctx context.Context, scope profile.Scope, conversa
 SELECT message_id, role, content, related_items_json, created_at_ms
 FROM ai_chat_messages
 WHERE principal_id = ? AND source_id = ? AND account_id = ? AND conversation_id = ?
-ORDER BY sequence DESC LIMIT ?`, scope.Principal, scope.Source, scope.Account, conversationID, limit)
+  AND (? OR external_context=1)
+ORDER BY sequence DESC LIMIT ?`, scope.Principal, scope.Source, scope.Account, conversationID, includeLocalTurns, limit)
 	if err != nil {
 		return nil, err
 	}

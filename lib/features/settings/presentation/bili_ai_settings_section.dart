@@ -198,7 +198,13 @@ final class _BiliAiSettingsSectionState
         children: [
           Text('读取本机 AI 配置失败：${_safeMessage(settings.error!)}'),
           TextButton(
-            onPressed: () => unawaited(controller.refresh()),
+            onPressed: () async {
+              try {
+                await controller.refresh();
+              } on Exception {
+                // The settings controller publishes this error to the page.
+              }
+            },
             child: const Text('重试'),
           ),
         ],
@@ -206,6 +212,29 @@ final class _BiliAiSettingsSectionState
     }
     final snapshot = settings.requireValue;
     _load(snapshot.configuration);
+    final chat = _roleSection(
+      title: '聊天与推理',
+      status: snapshot.status.chat,
+      baseUrl: _chatBaseUrl,
+      model: _chatModel,
+      apiKey: _chatKey,
+      keyConfigured: snapshot.configuration.chat.keyConfigured,
+      clearKey: _clearChatKey,
+      onClearKey: (value) => setState(() => _clearChatKey = value),
+      testResult: _chatTestResult,
+    );
+    final embedding = _roleSection(
+      title: '语义向量',
+      status: snapshot.status.embedding,
+      baseUrl: _embeddingBaseUrl,
+      model: _embeddingModel,
+      apiKey: _embeddingKey,
+      keyConfigured: snapshot.configuration.embedding.keyConfigured,
+      clearKey: _clearEmbeddingKey,
+      onClearKey: (value) => setState(() => _clearEmbeddingKey = value),
+      testResult: _embeddingTestResult,
+      dimensions: _embeddingDimensions,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -223,33 +252,22 @@ final class _BiliAiSettingsSectionState
           ],
         ),
         const SizedBox(height: 6),
-        const Text(
-          '聊天模型和向量模型分别设置。密钥仅保存在系统安全存储中。远程模型会收到候选文本与画像上下文；localhost / Ollama 请求留在本机。',
-        ),
+        const Text('远程模型会收到公开候选文本、必要的兴趣摘要或对话。使用本机 Ollama 时，这些数据留在本机。'),
         const SizedBox(height: 12),
-        _roleSection(
-          title: 'AI 聊天与画像',
-          status: snapshot.status.chat,
-          baseUrl: _chatBaseUrl,
-          model: _chatModel,
-          apiKey: _chatKey,
-          keyConfigured: snapshot.configuration.chat.keyConfigured,
-          clearKey: _clearChatKey,
-          onClearKey: (value) => setState(() => _clearChatKey = value),
-          testResult: _chatTestResult,
-        ),
-        const Divider(height: 28),
-        _roleSection(
-          title: '独立向量模型',
-          status: snapshot.status.embedding,
-          baseUrl: _embeddingBaseUrl,
-          model: _embeddingModel,
-          apiKey: _embeddingKey,
-          keyConfigured: snapshot.configuration.embedding.keyConfigured,
-          clearKey: _clearEmbeddingKey,
-          onClearKey: (value) => setState(() => _clearEmbeddingKey = value),
-          testResult: _embeddingTestResult,
-          dimensions: _embeddingDimensions,
+        LayoutBuilder(
+          builder: (context, constraints) => constraints.maxWidth >= 720
+              ? Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(child: chat),
+                    const SizedBox(width: 24),
+                    Expanded(child: embedding),
+                  ],
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [chat, const Divider(height: 28), embedding],
+                ),
         ),
         const SizedBox(height: 8),
         Wrap(
@@ -364,14 +382,14 @@ final class _BiliAiSettingsSectionState
           border: const OutlineInputBorder(),
         ),
       ),
-      CheckboxListTile(
-        contentPadding: EdgeInsets.zero,
-        value: clearKey,
-        onChanged: (value) => onClearKey(value ?? false),
-        title: const Text('保存时删除已保存的密钥'),
-        subtitle: const Text('仅适用于本机模型或无需密钥的服务'),
-        controlAffinity: ListTileControlAffinity.leading,
-      ),
+      if (keyConfigured)
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          value: clearKey,
+          onChanged: (value) => onClearKey(value ?? false),
+          title: const Text('保存时删除已保存的密钥'),
+          controlAffinity: ListTileControlAffinity.leading,
+        ),
       if (testResult != null)
         Padding(
           padding: const EdgeInsets.only(bottom: 4),

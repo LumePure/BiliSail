@@ -58,6 +58,7 @@ type openAIClient struct {
 	baseURL string
 	client  *http.Client
 	timeout time.Duration
+	local   bool
 }
 
 type chatMessage struct {
@@ -156,13 +157,15 @@ func newOpenAIClient(config RoleConfig, timeout time.Duration) (*openAIClient, e
 	}
 	u, _ := url.Parse(baseURL)
 	transport := http.DefaultTransport
-	if isLoopbackHost(u.Hostname()) {
+	local := isLoopbackHost(u.Hostname())
+	if local {
 		transport = loopbackTransport
 	}
 	return &openAIClient{
 		config:  config,
 		baseURL: baseURL,
 		timeout: timeout,
+		local:   local,
 		client: &http.Client{
 			Timeout:   timeout,
 			Transport: transport,
@@ -171,6 +174,10 @@ func newOpenAIClient(config RoleConfig, timeout time.Duration) (*openAIClient, e
 			},
 		},
 	}, nil
+}
+
+func (c *openAIClient) allowsCandidate(candidate sourceapi.Candidate) bool {
+	return c.local || candidate.Visibility == "public"
 }
 
 var loopbackTransport = func() *http.Transport {

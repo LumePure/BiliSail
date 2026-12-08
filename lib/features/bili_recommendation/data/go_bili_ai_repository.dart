@@ -177,6 +177,7 @@ final class GoBiliAiRepository
       '${_accountPath(account)}/semantic-search',
       body: {'query': query, 'limit': limit},
       cancellation: cancellation,
+      responseTimeout: const Duration(seconds: 25),
     );
     if (result['state'] == 'indexing') {
       return BiliSemanticSearchResponse(indexing: _readIndexStatus(result));
@@ -306,6 +307,7 @@ final class GoBiliAiRepository
       body: body,
       lastEventId: lastEventId,
       cancellation: cancellation,
+      responseTimeout: const Duration(seconds: 35),
     )) {
       final update = _readChatStreamUpdate(event);
       if (update.kind == BiliAiChatStreamKind.error) {

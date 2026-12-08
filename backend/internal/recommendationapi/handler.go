@@ -62,11 +62,20 @@ const recommendations = accountPath + "/recommendations"
 const runPath = recommendations + "/{run}"
 const profilePath = accountPath + "/profile"
 
+const (
+	requestBudget   = 10 * time.Second
+	rankingBudget   = 100 * time.Second
+	inferenceBudget = 65 * time.Second
+)
+
 func Routes(s Service, auth sourceapi.Authenticator) map[string]http.Handler {
 	routes := make(map[string]http.Handler)
-	route := func(pattern string, status int, f action) { routes[pattern] = authorized(auth, status, f) }
+	routeWithBudget := func(pattern string, status int, budget time.Duration, f action) {
+		routes[pattern] = authorized(auth, status, budget, f)
+	}
+	route := func(pattern string, status int, f action) { routeWithBudget(pattern, status, requestBudget, f) }
 	route("GET /api/v1/recommendation-features", 200, func(_ http.ResponseWriter, _ request) (any, error) { return s.Features(), nil })
-	route("POST "+recommendations, 201, func(w http.ResponseWriter, r request) (any, error) {
+	routeWithBudget("POST "+recommendations, 201, rankingBudget, func(w http.ResponseWriter, r request) (any, error) {
 		input, err := decode[rec.StartInput](w, r)
 		if err != nil {
 			return nil, err
@@ -178,14 +187,19 @@ func Routes(s Service, auth sourceapi.Authenticator) map[string]http.Handler {
 		}
 		return s.Correct(r.Context(), r.p, r.scope, profile.Correction{Topic: input.Topic, Polarity: *input.Polarity})
 	})
-	route("POST "+profilePath+"/rebuild", 200, func(w http.ResponseWriter, r request) (any, error) {
+	routeWithBudget("POST "+profilePath+"/rebuild", 200, inferenceBudget, func(w http.ResponseWriter, r request) (any, error) {
 		input, err := decode[struct {
 			Model bool `json:"model"`
 		}](w, r)
 		if err != nil {
 			return nil, err
 		}
-		return s.Rebuild(r.Context(), r.p, r.scope, input.Model)
+		if input.Model {
+			return s.Rebuild(r.Context(), r.p, r.scope, true)
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), requestBudget)
+		defer cancel()
+		return s.Rebuild(ctx, r.p, r.scope, false)
 	})
 	route("GET "+profilePath+"/evidence", 200, func(_ http.ResponseWriter, r request) (any, error) {
 		q := r.URL.Query()
@@ -224,20 +238,24 @@ func Routes(s Service, auth sourceapi.Authenticator) map[string]http.Handler {
 		}
 		return s.Propose(r.Context(), r.p, r.scope, input.Topic, input.Kind)
 	})
-	route("POST "+profilePath+"/probes:generate", 200, func(w http.ResponseWriter, r request) (any, error) {
-		if r.ContentLength == 0 {
-			return s.GenerateProbes(r.Context(), r.p, r.scope)
+	routeWithBudget("POST "+profilePath+"/probes:generate", 200, inferenceBudget, func(w http.ResponseWriter, r request) (any, error) {
+		if r.ContentLength != 0 {
+			input, err := decode[struct {
+				Mode string `json:"mode,omitempty"`
+			}](w, r)
+			if err != nil {
+				return nil, err
+			}
+			if input.Mode == "model" {
+				return s.GenerateProbesWithModel(r.Context(), r.p, r.scope, true)
+			}
+			if input.Mode != "" {
+				return nil, sourceapi.Error(400, "invalid_probe_mode", "mode must be model when provided")
+			}
 		}
-		input, err := decode[struct {
-			Mode string `json:"mode,omitempty"`
-		}](w, r)
-		if err != nil {
-			return nil, err
-		}
-		if input.Mode != "" && input.Mode != "model" {
-			return nil, sourceapi.Error(400, "invalid_probe_mode", "mode must be model when provided")
-		}
-		return s.GenerateProbesWithModel(r.Context(), r.p, r.scope, input.Mode == "model")
+		ctx, cancel := context.WithTimeout(r.Context(), requestBudget)
+		defer cancel()
+		return s.GenerateProbes(ctx, r.p, r.scope)
 	})
 	route("POST "+profilePath+"/probes/{probe}", 200, func(w http.ResponseWriter, r request) (any, error) {
 		input, err := decode[struct {
@@ -273,10 +291,10 @@ func integer(value string, def, min, max int64) (int64, error) {
 	return n, nil
 }
 
-func authorized(auth sourceapi.Authenticator, status int, run action) http.Handler {
+func authorized(auth sourceapi.Authenticator, status int, budget time.Duration, run action) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), budget)
 		defer cancel()
 		header := r.Header.Get("Authorization")
 		scheme, token, ok := strings.Cut(header, " ")

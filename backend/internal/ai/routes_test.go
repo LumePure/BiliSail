@@ -184,7 +184,7 @@ func TestSemanticSearchReturns202UntilEveryCandidateIsIndexed(t *testing.T) {
 func TestChatStoreDoesNotCommitPartialOutput(t *testing.T) {
 	h := newRouteHarness(t, RoleConfig{})
 	scope := profile.Scope{Principal: "owner", Source: bilibili.SourceID, Account: "bilibili-42"}
-	if _, _, err := h.store.CommitAIChatTurn(context.Background(), scope, "req", "fingerprint", "conversation", "u", "a", "", true, "hi", "answer", json.RawMessage("[]"), 10); err != nil {
+	if _, _, err := h.store.CommitAIChatTurn(context.Background(), scope, "req", "fingerprint", "conversation", "u", "a", "", true, "hi", "answer", json.RawMessage("[]"), 10, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := h.store.AIChatMessages(context.Background(), scope, "missing", 0, 20); err == nil {

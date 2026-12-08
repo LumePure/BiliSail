@@ -46,6 +46,11 @@ final class GoBackendApiClient {
   static const _requestTimeout = Duration(seconds: 10);
   static const _streamTimeout = Duration(seconds: 40);
   static const _maxStreamBytes = 2 * 1024 * 1024;
+  static const _streamDisconnected = GoBackendApiException(
+    statusCode: 503,
+    code: 'stream_disconnected',
+    message: '与本机 AI 服务的连接中断，可继续接收回复',
+  );
 
   late final Uri _baseUri;
   late final String _bearerToken;
@@ -56,6 +61,7 @@ final class GoBackendApiClient {
     String route, {
     Map<String, Object?>? body,
     RequestCancellation? cancellation,
+    Duration responseTimeout = _requestTimeout,
   }) async {
     if (cancellation?.isCancelled == true) throw const GoBackendCancelled();
     final uri = _resolve(route);
@@ -73,7 +79,7 @@ final class GoBackendApiClient {
         request.headers.contentType = ContentType.json;
         request.write(jsonEncode(body));
       }
-      final response = await request.close().timeout(_requestTimeout);
+      final response = await request.close().timeout(responseTimeout);
       final responseText = await utf8.decoder
           .bind(response)
           .join()
@@ -139,6 +145,7 @@ final class GoBackendApiClient {
     Map<String, Object?>? body,
     String? lastEventId,
     RequestCancellation? cancellation,
+    Duration responseTimeout = _requestTimeout,
   }) {
     if (cancellation?.isCancelled == true) {
       return Stream.error(const GoBackendCancelled());
@@ -201,7 +208,7 @@ final class GoBackendApiClient {
           request!.headers.contentType = ContentType.json;
           request!.write(jsonEncode(body));
         }
-        final response = await request!.close().timeout(_requestTimeout);
+        final response = await request!.close().timeout(responseTimeout);
         if (response.statusCode < 200 || response.statusCode >= 300) {
           final responseText = await utf8.decoder
               .bind(response)
@@ -251,14 +258,20 @@ final class GoBackendApiClient {
             .listen(
               (line) {
                 if (cancelled || controller.isClosed) return;
-                final event = decoder.addLine(line);
-                if (event != null) controller.add(event);
+                try {
+                  final event = decoder.addLine(line);
+                  if (event != null) controller.add(event);
+                } on GoBackendApiException catch (error) {
+                  fail(error);
+                }
               },
               onError: (Object error, StackTrace stack) {
                 if (error is GoBackendApiException) {
                   fail(error);
                 } else if (cancelled) {
                   fail(const GoBackendCancelled());
+                } else if (error is HttpException || error is SocketException) {
+                  fail(_streamDisconnected);
                 } else {
                   fail(
                     const GoBackendApiException(
@@ -271,8 +284,13 @@ final class GoBackendApiClient {
               },
               onDone: () {
                 if (cancelled || controller.isClosed) return;
-                final finalEvent = decoder.finish();
-                if (finalEvent != null) controller.add(finalEvent);
+                try {
+                  final finalEvent = decoder.finish();
+                  if (finalEvent != null) controller.add(finalEvent);
+                } on GoBackendApiException catch (error) {
+                  fail(error);
+                  return;
+                }
                 deadline?.cancel();
                 removeCancelListener?.call();
                 unawaited(controller.close());
@@ -292,21 +310,9 @@ final class GoBackendApiClient {
           ),
         );
       } on SocketException {
-        fail(
-          const GoBackendApiException(
-            statusCode: 503,
-            code: 'unavailable',
-            message: '无法连接本机推荐服务',
-          ),
-        );
+        fail(_streamDisconnected);
       } on HttpException {
-        fail(
-          const GoBackendApiException(
-            statusCode: 503,
-            code: 'unavailable',
-            message: '无法连接本机推荐服务',
-          ),
-        );
+        fail(_streamDisconnected);
       } on FormatException {
         fail(
           const GoBackendApiException(
