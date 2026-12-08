@@ -263,10 +263,10 @@ func surpriseEligible(e Entry, s accountSnapshot) bool {
 	return novel && !slices.ContainsFunc(e.Reasons, func(r Reason) bool { return r.Code == "soft_avoidance" })
 }
 
-func (s *Service) rank(ctx context.Context, scope profile.Scope, entries []Entry, snapshots map[Account]accountSnapshot, mode string, run *Run) ([]Entry, error) {
+func (s *Service) rank(ctx context.Context, scope profile.Scope, entries []Entry, snapshots map[Account]accountSnapshot, mode string, run *Run, config *serviceConfig) ([]Entry, error) {
 	candidates := entries
-	if s.features.DirectorMode != "enforce" {
-		for _, signal := range s.signals() {
+	if config.features.DirectorMode != "enforce" {
+		for _, signal := range s.signals(config) {
 			if signal.enabled {
 				// Keep the original scores for the baseline if any provider fails.
 				candidates = slices.Clone(entries)
@@ -276,11 +276,11 @@ func (s *Service) rank(ctx context.Context, scope profile.Scope, entries []Entry
 	}
 	sortEntries(candidates)
 	var result []Entry
-	err := s.applySignals(ctx, scope, candidates)
+	err := s.applySignals(ctx, scope, candidates, run, config)
 	if err == nil {
 		result, err = rankBaseline(ctx, candidates, snapshots, mode)
 		if err == nil {
-			err = s.direct(ctx, scope, result, run)
+			err = s.direct(ctx, scope, result, run, config)
 		}
 	}
 	if ctx.Err() != nil {
@@ -288,7 +288,7 @@ func (s *Service) rank(ctx context.Context, scope profile.Scope, entries []Entry
 	}
 	if err != nil {
 		providerErr, ok := sourceapi.AsAPIError(err)
-		if !ok || s.features.DirectorMode == "enforce" {
+		if !ok || config.features.DirectorMode == "enforce" {
 			return nil, err
 		}
 		run.ShadowError = providerErr.Code
@@ -373,15 +373,19 @@ func rankBaseline(ctx context.Context, entries []Entry, snapshots map[Account]ac
 
 func sortEntries(entries []Entry) {
 	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].Score != entries[j].Score {
-			return entries[i].Score > entries[j].Score
-		}
-		return entries[i].Candidate.CandidateID < entries[j].Candidate.CandidateID
+		return ranksBefore(entries[i], entries[j])
 	})
 }
 
-func (s *Service) checkProviders() error {
-	f, p := s.features, s.providers
+func ranksBefore(a, b Entry) bool {
+	if a.Score != b.Score {
+		return a.Score > b.Score
+	}
+	return a.Candidate.CandidateID < b.Candidate.CandidateID
+}
+
+func (s *Service) checkProviders(config *serviceConfig) error {
+	f, p := config.features, config.providers
 	if !slices.Contains([]string{"off", "shadow", "enforce"}, f.DirectorMode) ||
 		!slices.Contains([]string{"agent_only", "agent_jev", "jev_recurrent"}, f.DirectorStrategy) {
 		return sourceapi.Error(503, "invalid_feature_config", "invalid director mode or strategy")
@@ -395,7 +399,7 @@ func (s *Service) checkProviders() error {
 	if f.Jev && p.Jev == nil {
 		return unavailable("Jev")
 	}
-	for _, signal := range s.signals() {
+	for _, signal := range s.signals(config) {
 		if signal.enabled && signal.provider == nil {
 			return unavailable(signal.name)
 		}
@@ -409,12 +413,12 @@ type signalConfig struct {
 	provider Signals
 }
 
-func (s *Service) signals() []signalConfig {
-	f, p := s.features, s.providers
+func (s *Service) signals(config *serviceConfig) []signalConfig {
+	f, p := config.features, config.providers
 	return []signalConfig{{f.Cover, "cover", p.Cover}, {f.Keyframes, "keyframes", p.Keyframes},
 		{f.Embeddings, "embeddings", p.Embeddings}, {f.Danmaku, "danmaku", p.Danmaku}}
 }
-func (s *Service) applySignals(ctx context.Context, scope profile.Scope, entries []Entry) error {
+func (s *Service) applySignals(ctx context.Context, scope profile.Scope, entries []Entry, run *Run, config *serviceConfig) error {
 	ctx, cancel := context.WithTimeout(ctx, modelBudget)
 	defer cancel()
 	candidates := entries[:min(200, len(entries))]
@@ -425,9 +429,17 @@ func (s *Service) applySignals(ctx context.Context, scope profile.Scope, entries
 	for i, e := range candidates {
 		ids[e.Candidate.CandidateID] = i
 	}
-	for _, signal := range s.signals() {
+	for _, signal := range s.signals(config) {
 		if !signal.enabled {
 			continue
+		}
+		if signal.name == "embeddings" {
+			if provider, ok := signal.provider.(EmbeddingCoverageProvider); ok {
+				if err := applySemanticSignal(ctx, scope, candidates, run, signal.provider, provider); err != nil {
+					return err
+				}
+				continue
+			}
 		}
 		values, err := signal.provider.Score(ctx, scope, copyEntries(candidates))
 		if errors.Is(err, context.Canceled) {
@@ -451,7 +463,65 @@ func (s *Service) applySignals(ctx context.Context, scope profile.Scope, entries
 	return nil
 }
 
-func (s *Service) direct(ctx context.Context, scope profile.Scope, entries []Entry, run *Run) error {
+func applySemanticSignal(ctx context.Context, scope profile.Scope, candidates []Entry, run *Run, scorer Signals, provider EmbeddingCoverageProvider) error {
+	coverage := EmbeddingCoverage{State: "completed"}
+	scopes := make([]profile.Scope, 0, len(run.Accounts))
+	for _, account := range run.Accounts {
+		accountScope := profile.Scope{Principal: scope.Principal, Source: account.Source, Account: account.Account}
+		part, err := provider.EmbeddingCoverage(ctx, accountScope)
+		if err != nil {
+			return failed("embeddings")
+		}
+		coverage.Total += part.Total
+		coverage.Indexed += part.Indexed
+		coverage.Pending += part.Pending
+		if part.State == "failed" || coverage.State == "completed" {
+			coverage.State = part.State
+		}
+		if len(run.Accounts) == 1 {
+			coverage.JobID = part.JobID
+		}
+		scopes = append(scopes, accountScope)
+	}
+	run.EmbeddingCoverage = &coverage
+	run.SemanticStatus = coverage.State
+	if coverage.State != "completed" {
+		return nil
+	}
+	for _, accountScope := range scopes {
+		group := make([]Entry, 0)
+		positions := make(map[string]int)
+		for i, entry := range candidates {
+			if entry.Account.Source == accountScope.Source && entry.Account.Account == accountScope.Account {
+				group = append(group, entry)
+				positions[entry.Candidate.CandidateID] = i
+			}
+		}
+		if len(group) == 0 {
+			continue
+		}
+		values, err := scorer.Score(ctx, accountScope, copyEntries(group))
+		if errors.Is(err, context.Canceled) {
+			return context.Canceled
+		}
+		if err != nil || ctx.Err() != nil {
+			return failed("embeddings")
+		}
+		for id, value := range values {
+			i, ok := positions[id]
+			if !ok || math.IsNaN(value) || math.Abs(value) > 1 {
+				return invalidProvider("embeddings")
+			}
+			if value != 0 {
+				candidates[i].Score += 0.25 * value
+				candidates[i].Reasons = append(slices.Clone(candidates[i].Reasons), Reason{Code: "semantic_similarity", Detail: strconv.FormatFloat(value, 'g', -1, 64)})
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Service) direct(ctx context.Context, scope profile.Scope, entries []Entry, run *Run, config *serviceConfig) error {
 	if len(entries) == 0 {
 		return nil
 	}
@@ -464,26 +534,26 @@ func (s *Service) direct(ctx context.Context, scope profile.Scope, entries []Ent
 		order, err = directorPick(ctx, d, scope, stage, nil, order, len(order))
 		return err
 	}
-	if s.features.DirectorMode == "off" {
-		if s.features.Jev {
-			if err := step(s.providers.Jev, "decision"); err != nil {
+	if config.features.DirectorMode == "off" {
+		if config.features.Jev {
+			if err := step(config.providers.Jev, "decision"); err != nil {
 				return err
 			}
 			run.DecisionOrder = entryIDs(order)
 		}
 		return nil
 	}
-	if s.features.DirectorStrategy != "jev_recurrent" {
-		if err := step(s.providers.Agent, s.features.DirectorStrategy); err != nil {
+	if config.features.DirectorStrategy != "jev_recurrent" {
+		if err := step(config.providers.Agent, config.features.DirectorStrategy); err != nil {
 			return err
 		}
 	}
-	if s.features.DirectorStrategy != "agent_only" {
+	if config.features.DirectorStrategy != "agent_only" {
 		// Bound Jev to ten pair decisions. For each pair expose only
 		// unselected candidates, with the previously chosen prefix.
 		prefix := make([]Entry, 0, len(order))
 		for calls := 0; len(order) > 0 && calls < 10; calls++ {
-			pair, err := directorPick(ctx, s.providers.Jev, scope, s.features.DirectorStrategy, entryIDs(prefix), order, min(2, len(order)))
+			pair, err := directorPick(ctx, config.providers.Jev, scope, config.features.DirectorStrategy, entryIDs(prefix), order, min(2, len(order)))
 			if err != nil {
 				return err
 			}
@@ -493,19 +563,19 @@ func (s *Service) direct(ctx context.Context, scope profile.Scope, entries []Ent
 			})
 		}
 		order = append(prefix, order...)
-	} else if s.features.Jev {
+	} else if config.features.Jev {
 		agentOrder := slices.Clone(order)
-		if err := step(s.providers.Jev, "decision"); err != nil {
+		if err := step(config.providers.Jev, "decision"); err != nil {
 			return err
 		}
 		run.DecisionOrder = entryIDs(order)
 		order = agentOrder
 	}
-	if s.features.DirectorMode == "shadow" {
+	if config.features.DirectorMode == "shadow" {
 		run.ShadowOrder = entryIDs(order)
 	} else {
 		for i := range order {
-			order[i].Reasons = append(order[i].Reasons, Reason{Code: "director", Detail: s.features.DirectorStrategy})
+			order[i].Reasons = append(order[i].Reasons, Reason{Code: "director", Detail: config.features.DirectorStrategy})
 		}
 		copy(window, order)
 	}

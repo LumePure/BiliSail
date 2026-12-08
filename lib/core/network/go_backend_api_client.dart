@@ -19,6 +19,18 @@ final class GoBackendApiException implements Exception {
   String toString() => message;
 }
 
+final class GoBackendSseEvent {
+  const GoBackendSseEvent({
+    required this.id,
+    required this.event,
+    required this.data,
+  });
+
+  final String id;
+  final String event;
+  final Map<String, Object?> data;
+}
+
 final class GoBackendApiClient {
   GoBackendApiClient({
     required Uri baseUri,
@@ -32,6 +44,8 @@ final class GoBackendApiClient {
   }
 
   static const _requestTimeout = Duration(seconds: 10);
+  static const _streamTimeout = Duration(seconds: 40);
+  static const _maxStreamBytes = 2 * 1024 * 1024;
 
   late final Uri _baseUri;
   late final String _bearerToken;
@@ -119,6 +133,221 @@ final class GoBackendApiClient {
     }
   }
 
+  Stream<GoBackendSseEvent> openEventStream(
+    String method,
+    String route, {
+    Map<String, Object?>? body,
+    String? lastEventId,
+    RequestCancellation? cancellation,
+  }) {
+    if (cancellation?.isCancelled == true) {
+      return Stream.error(const GoBackendCancelled());
+    }
+    if (lastEventId != null &&
+        (lastEventId.contains('\r') ||
+            lastEventId.contains('\n') ||
+            lastEventId.contains('\u0000'))) {
+      return Stream.error(
+        const GoBackendApiException(
+          statusCode: 400,
+          code: 'invalid_event_id',
+          message: '无效的对话续传位置',
+        ),
+      );
+    }
+
+    final controller = StreamController<GoBackendSseEvent>();
+    HttpClientRequest? request;
+    StreamSubscription<String>? subscription;
+    Timer? deadline;
+    var receivedBytes = 0;
+    var cancelled = false;
+    final decoder = _SseEventDecoder();
+    void Function()? removeCancelListener;
+
+    void fail(Object error) {
+      if (controller.isClosed) return;
+      deadline?.cancel();
+      subscription?.cancel();
+      request?.abort(error);
+      controller.addError(cancelled ? const GoBackendCancelled() : error);
+      unawaited(controller.close());
+    }
+
+    removeCancelListener = cancellation?.onCancel(() {
+      cancelled = true;
+      fail(const GoBackendCancelled());
+    });
+    controller.onCancel = () {
+      cancelled = true;
+      deadline?.cancel();
+      removeCancelListener?.call();
+      subscription?.cancel();
+      request?.abort(const GoBackendCancelled());
+    };
+
+    unawaited(() async {
+      try {
+        final uri = _resolve(route);
+        request = await _client.openUrl(method, uri).timeout(_requestTimeout);
+        request!.followRedirects = false;
+        request!.headers
+          ..set(HttpHeaders.acceptHeader, 'text/event-stream')
+          ..set(HttpHeaders.authorizationHeader, 'Bearer $_bearerToken');
+        if (lastEventId != null && lastEventId.isNotEmpty) {
+          request!.headers.set('Last-Event-ID', lastEventId);
+        }
+        if (body != null) {
+          request!.headers.contentType = ContentType.json;
+          request!.write(jsonEncode(body));
+        }
+        final response = await request!.close().timeout(_requestTimeout);
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          final responseText = await utf8.decoder
+              .bind(response)
+              .join()
+              .timeout(_requestTimeout);
+          throw _readApiError(response.statusCode, responseText);
+        }
+        if (response.contentLength > _maxStreamBytes ||
+            response.headers.contentType?.mimeType != 'text/event-stream') {
+          throw const GoBackendApiException(
+            statusCode: 502,
+            code: 'invalid_response',
+            message: '本机推荐服务返回了无效的对话数据',
+          );
+        }
+
+        deadline = Timer(_streamTimeout, () {
+          fail(
+            const GoBackendApiException(
+              statusCode: 504,
+              code: 'timeout',
+              message: '本机推荐服务响应超时',
+            ),
+          );
+        });
+        final boundedResponse = response.transform(
+          StreamTransformer<List<int>, List<int>>.fromHandlers(
+            handleData: (chunk, sink) {
+              receivedBytes += chunk.length;
+              if (receivedBytes > _maxStreamBytes) {
+                sink.addError(
+                  const GoBackendApiException(
+                    statusCode: 502,
+                    code: 'response_too_large',
+                    message: '本机推荐服务返回的对话内容过大',
+                  ),
+                );
+              } else {
+                sink.add(chunk);
+              }
+            },
+          ),
+        );
+        subscription = utf8.decoder
+            .bind(boundedResponse)
+            .transform(const LineSplitter())
+            .listen(
+              (line) {
+                if (cancelled || controller.isClosed) return;
+                final event = decoder.addLine(line);
+                if (event != null) controller.add(event);
+              },
+              onError: (Object error, StackTrace stack) {
+                if (error is GoBackendApiException) {
+                  fail(error);
+                } else if (cancelled) {
+                  fail(const GoBackendCancelled());
+                } else {
+                  fail(
+                    const GoBackendApiException(
+                      statusCode: 502,
+                      code: 'invalid_response',
+                      message: '本机推荐服务返回了无法读取的对话内容',
+                    ),
+                  );
+                }
+              },
+              onDone: () {
+                if (cancelled || controller.isClosed) return;
+                final finalEvent = decoder.finish();
+                if (finalEvent != null) controller.add(finalEvent);
+                deadline?.cancel();
+                removeCancelListener?.call();
+                unawaited(controller.close());
+              },
+              cancelOnError: true,
+            );
+      } on GoBackendCancelled {
+        fail(const GoBackendCancelled());
+      } on GoBackendApiException catch (error) {
+        fail(error);
+      } on TimeoutException {
+        fail(
+          const GoBackendApiException(
+            statusCode: 504,
+            code: 'timeout',
+            message: '本机推荐服务响应超时',
+          ),
+        );
+      } on SocketException {
+        fail(
+          const GoBackendApiException(
+            statusCode: 503,
+            code: 'unavailable',
+            message: '无法连接本机推荐服务',
+          ),
+        );
+      } on HttpException {
+        fail(
+          const GoBackendApiException(
+            statusCode: 503,
+            code: 'unavailable',
+            message: '无法连接本机推荐服务',
+          ),
+        );
+      } on FormatException {
+        fail(
+          const GoBackendApiException(
+            statusCode: 502,
+            code: 'invalid_response',
+            message: '本机推荐服务返回了无法读取的对话内容',
+          ),
+        );
+      }
+    }());
+    return controller.stream;
+  }
+
+  GoBackendApiException _readApiError(int statusCode, String responseText) {
+    try {
+      final decoded = jsonDecode(responseText);
+      final envelope = _objectMap(decoded, '响应');
+      if (envelope['apiVersion'] != 'v1') {
+        return const GoBackendApiException(
+          statusCode: 502,
+          code: 'unsupported_api_version',
+          message: '本机推荐服务 API 版本不兼容',
+        );
+      }
+      final error = _objectMap(envelope['error'], '错误');
+      return GoBackendApiException(
+        statusCode: statusCode,
+        code: _string(error['code']) ?? 'request_failed',
+        message: _string(error['message']) ?? '本机推荐服务请求失败',
+      );
+    } on FormatException {
+      return const GoBackendApiException(
+        statusCode: 502,
+        code: 'invalid_response',
+        message: '本机推荐服务返回了无法读取的数据',
+      );
+    } on GoBackendApiException catch (error) {
+      return error;
+    }
+  }
+
   Uri _resolve(String route) {
     final uri = Uri.parse(route);
     if (!uri.path.startsWith('/api/v1/') ||
@@ -167,6 +396,59 @@ final class GoBackendApiClient {
   static String? _string(Object? value) => value is String ? value : null;
 
   void close() => _client.close(force: true);
+}
+
+final class _SseEventDecoder {
+  String _event = '';
+  String? _id;
+  final List<String> _data = [];
+  String _lastId = '';
+
+  GoBackendSseEvent? addLine(String line) {
+    if (line.isEmpty) return _takeEvent();
+    if (line.startsWith(':')) return null;
+    final separator = line.indexOf(':');
+    final field = separator < 0 ? line : line.substring(0, separator);
+    var value = separator < 0 ? '' : line.substring(separator + 1);
+    if (value.startsWith(' ')) value = value.substring(1);
+    switch (field) {
+      case 'event':
+        _event = value;
+      case 'id':
+        if (!value.contains('\u0000')) _id = value;
+      case 'data':
+        _data.add(value);
+    }
+    return null;
+  }
+
+  GoBackendSseEvent? finish() => _data.isEmpty ? null : _takeEvent();
+
+  GoBackendSseEvent? _takeEvent() {
+    if (_data.isEmpty) {
+      _event = '';
+      _id = null;
+      return null;
+    }
+    final id = _id ?? _lastId;
+    final eventName = _event.isEmpty ? 'message' : _event;
+    final payload = _data.join('\n');
+    _event = '';
+    _id = null;
+    _data.clear();
+    if (id.isNotEmpty) _lastId = id;
+    try {
+      final decoded = jsonDecode(payload);
+      if (decoded is! Map<String, Object?>) throw const FormatException();
+      return GoBackendSseEvent(id: id, event: eventName, data: decoded);
+    } on FormatException {
+      throw const GoBackendApiException(
+        statusCode: 502,
+        code: 'invalid_response',
+        message: '本机推荐服务返回了无法读取的对话内容',
+      );
+    }
+  }
 }
 
 final class GoBackendCancelled implements Exception {

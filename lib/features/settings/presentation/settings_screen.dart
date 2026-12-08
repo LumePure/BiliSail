@@ -25,6 +25,7 @@ import '../domain/settings_category.dart';
 import 'shortcut_settings_section.dart';
 import 'app_icon_settings.dart';
 import 'recommendation_settings_section.dart';
+import 'bili_ai_settings_section.dart';
 import 'responsive_layout_settings_controls.dart';
 import 'cdn_settings_tile.dart';
 import 'playback_cache_settings_tile.dart';
@@ -673,6 +674,8 @@ final class _SettingsCategoryPageState
                               ),
                             ),
                           ),
+                          const SizedBox(height: 20),
+                          const BiliAiSettingsSection(),
                         ]),
                       if (widget.category == SettingsCategory.cache)
                         _section('缓存', [

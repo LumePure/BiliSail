@@ -134,7 +134,7 @@ final class GoBiliRecommendationRepository
       '$accountPath/recommendations/${Uri.encodeComponent(runId)}?limit=20',
       cancellation: cancellation,
     );
-    return _readPage(runId, page);
+    return _readPage(runId, page, run: run);
   }
 
   @override
@@ -349,11 +349,12 @@ final class GoBiliRecommendationRepository
   Future<BiliRecommendationProfile> rebuildProfile({
     required BiliSailAccount account,
     required RequestCancellation cancellation,
+    bool model = false,
   }) async {
     await _client.request(
       'POST',
       '${_accountPath(account)}/profile/rebuild',
-      body: const {},
+      body: model ? const {'model': true} : const {},
       cancellation: cancellation,
     );
     return _loadProfileWithEvidence(account, cancellation);
@@ -363,11 +364,12 @@ final class GoBiliRecommendationRepository
   Future<BiliRecommendationProfile> generateProbes({
     required BiliSailAccount account,
     required RequestCancellation cancellation,
+    bool model = false,
   }) async {
     await _client.request(
       'POST',
       '${_accountPath(account)}/profile/probes:generate',
-      body: const {},
+      body: model ? const {'mode': 'model'} : const {},
       cancellation: cancellation,
     );
     return _loadProfileWithEvidence(account, cancellation);
@@ -389,7 +391,11 @@ final class GoBiliRecommendationRepository
     return _loadProfileWithEvidence(account, cancellation);
   }
 
-  BiliRecommendationPage _readPage(String runId, Map<String, Object?> data) {
+  BiliRecommendationPage _readPage(
+    String runId,
+    Map<String, Object?> data, {
+    Map<String, Object?>? run,
+  }) {
     final rawItems = data['items'];
     if (rawItems is! List<Object?>) {
       throw const GoBackendApiException(
@@ -410,10 +416,15 @@ final class GoBiliRecommendationRepository
         message: '本机推荐服务返回了无效的分页游标',
       );
     }
+    final coverage = run?['embeddingCoverage'];
     return BiliRecommendationPage(
       runId: runId,
       items: items,
       nextCursor: nextCursor as String?,
+      semanticStatus: run?['semanticStatus'] as String?,
+      embeddingIndexed: coverage is Map ? coverage['indexed'] as int? : null,
+      embeddingTotal: coverage is Map ? coverage['total'] as int? : null,
+      modelRanked: items.any((item) => item.reasonCodes.contains('director')),
     );
   }
 
@@ -747,6 +758,8 @@ final class GoBiliRecommendationRepository
     'soft_avoidance' => '避开较少',
     'exploration' => '探索内容',
     'eligible' => '符合条件',
+    'director' => 'AI 重排',
+    'semantic_similarity' || 'embeddings_signal' => '语义匹配',
     _ => code,
   };
 

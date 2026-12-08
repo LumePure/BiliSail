@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
+import '../../../bilisail_source/data_adapter.dart';
 import '../../../core/presentation/app_foreground.dart';
 import '../../../core/platform/go_backend_process.dart';
 import '../../../core/presentation/workspace_activity.dart';
@@ -14,9 +15,13 @@ import '../../../shared/ui/video_card.dart';
 import '../../../shared/ui/workspace_link.dart';
 import '../../../shared/application/browser_connection.dart';
 import '../../../shared/ui/browser_connection_dialog.dart';
+import '../../settings/application/bili_ai_settings_controller.dart';
+import '../application/bili_ai_repository.dart';
 import '../application/bili_recommendation_controller.dart';
 import '../domain/bili_recommendation.dart';
+import 'bili_ai_chat_panel.dart';
 import 'bili_recommendation_library.dart';
+import 'bili_semantic_search_panel.dart';
 
 final class BiliRecommendationPanel extends ConsumerStatefulWidget {
   const BiliRecommendationPanel({
@@ -69,13 +74,16 @@ final class _BiliRecommendationPanelState
     final mid = ref.watch(verifiedBiliMidProvider);
     final accountId = mid == null ? null : 'bilibili-$mid';
     final signedIn = widget.isSignedIn && mid != null;
+    final hasAi = ref.watch(biliAiConfigurationRepositoryProvider) != null;
     return Column(
       children: [
         ContentSectionTabs<String>(
-          entries: const [
+          entries: [
             ('recommendations', '本机推荐'),
+            if (hasAi) ('semantic', '语义搜索'),
             ('profile', '兴趣画像'),
             ('library', '内容库'),
+            if (hasAi) ('chat', 'AI 聊聊'),
           ],
           value: _section,
           scrollKey: const ValueKey('bili-recommendation-sections'),
@@ -83,6 +91,12 @@ final class _BiliRecommendationPanelState
         ),
         Expanded(
           child: switch (_section) {
+            'semantic' || 'chat' =>
+              !signedIn
+                  ? _signInPrompt()
+                  : !processStatus.isReady
+                  ? _backendBlocked(processStatus)
+                  : _aiSection(BiliSailAccount.fromVerifiedMid(mid)),
             'profile' => _buildProfile(
               context,
               processStatus,
@@ -107,6 +121,60 @@ final class _BiliRecommendationPanelState
         ),
       ],
     );
+  }
+
+  Widget _aiSection(BiliSailAccount account) {
+    final settings = ref.watch(biliAiSettingsControllerProvider);
+    if (settings.isLoading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final status = settings.asData?.value.status;
+    final chat = _section == 'chat';
+    if (status?.embedding.configured != true ||
+        (chat && status?.chat.configured != true)) {
+      final text = chat ? '聊天需要已配置的聊天模型和向量模型。' : '语义搜索需要先配置向量模型。';
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(text),
+            TextButton(
+              onPressed: () =>
+                  context.openWorkspaceLink('/settings?section=recommendation'),
+              child: const Text('打开推荐流设置'),
+            ),
+          ],
+        ),
+      );
+    }
+    final epoch = ref.watch(biliRecommendationSessionProvider).sessionEpoch;
+    final prepare = ref
+        .read(biliRecommendationRepositoryProvider)
+        .ensureAccount;
+    if (chat) {
+      final repository = ref.watch(biliAiChatRepositoryProvider);
+      if (repository != null) {
+        return BiliAiChatPanel(
+          key: ValueKey(('chat', account.accountId, epoch)),
+          account: account,
+          repository: repository,
+          prepare: (cancellation) =>
+              prepare(account: account, cancellation: cancellation),
+        );
+      }
+    } else {
+      final repository = ref.watch(biliSemanticSearchRepositoryProvider);
+      if (repository != null) {
+        return BiliSemanticSearchPanel(
+          key: ValueKey(('semantic', account.accountId, epoch)),
+          account: account,
+          repository: repository,
+          prepare: (cancellation) =>
+              prepare(account: account, cancellation: cancellation),
+        );
+      }
+    }
+    return const Center(child: Text('本机 AI 服务尚未就绪'));
   }
 
   Widget _buildRecommendations(
@@ -162,6 +230,20 @@ final class _BiliRecommendationPanelState
             ],
           ),
         ),
+        if (page != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(switch (page.semanticStatus) {
+                'indexing' =>
+                  '向量索引 ${page.embeddingIndexed ?? 0}/${page.embeddingTotal ?? 0}，本轮尚未使用语义排序',
+                'ready' ||
+                'completed' => page.modelRanked ? '语义匹配 · AI 重排' : '本轮使用语义匹配',
+                _ => page.modelRanked ? '本轮由 AI 重排' : '本轮使用本机规则排序',
+              }, style: Theme.of(context).textTheme.bodySmall),
+            ),
+          ),
         if (state.discoveryMessage case final message?)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
@@ -394,6 +476,15 @@ final class _BiliRecommendationPanelState
             .loadProfile(),
       );
     }
+    final hasModel =
+        ref
+            .watch(biliAiSettingsControllerProvider)
+            .asData
+            ?.value
+            .status
+            .chat
+            .configured ==
+        true;
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       children: [
@@ -547,16 +638,16 @@ final class _BiliRecommendationPanelState
             spacing: 8,
             runSpacing: 8,
             children: [
-              OutlinedButton.icon(
+              FilledButton.tonalIcon(
                 onPressed: state.loadingProfile
                     ? null
                     : () => unawaited(
                         ref
                             .read(biliRecommendationControllerProvider.notifier)
-                            .rebuildProfile(),
+                            .rebuildProfile(model: hasModel),
                       ),
                 icon: const Icon(Icons.restart_alt),
-                label: const Text('从有效证据重建'),
+                label: Text(hasModel ? '用 AI 重建画像' : '从有效证据重建'),
               ),
               OutlinedButton.icon(
                 onPressed: state.loadingProfile
@@ -564,10 +655,10 @@ final class _BiliRecommendationPanelState
                     : () => unawaited(
                         ref
                             .read(biliRecommendationControllerProvider.notifier)
-                            .generateProbes(),
+                            .generateProbes(model: hasModel),
                       ),
                 icon: const Icon(Icons.explore_outlined),
-                label: const Text('生成兴趣探针'),
+                label: Text(hasModel ? '用 AI 生成探针' : '生成兴趣探针'),
               ),
               IconButton(
                 tooltip: '刷新画像与证据',

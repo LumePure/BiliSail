@@ -50,11 +50,19 @@ final class BiliRecommendationPage {
     required this.runId,
     required Iterable<BiliRecommendationItem> items,
     this.nextCursor,
+    this.semanticStatus,
+    this.embeddingIndexed,
+    this.embeddingTotal,
+    this.modelRanked = false,
   }) : items = List.unmodifiable(items);
 
   final String runId;
   final List<BiliRecommendationItem> items;
   final String? nextCursor;
+  final String? semanticStatus;
+  final int? embeddingIndexed;
+  final int? embeddingTotal;
+  final bool modelRanked;
 }
 
 enum BiliLibrarySection {
@@ -382,11 +390,13 @@ abstract interface class BiliRecommendationRepository {
   Future<BiliRecommendationProfile> rebuildProfile({
     required BiliSailAccount account,
     required RequestCancellation cancellation,
+    bool model = false,
   });
 
   Future<BiliRecommendationProfile> generateProbes({
     required BiliSailAccount account,
     required RequestCancellation cancellation,
+    bool model = false,
   });
 
   Future<BiliRecommendationProfile> actOnProbe({

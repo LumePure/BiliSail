@@ -77,6 +77,8 @@ import '../features/feed/data/app_recommendation_identity_store.dart';
 import '../features/feed/application/app_recommendation_identity.dart';
 import '../features/bili_recommendation/application/bili_recommendation_controller.dart';
 import '../features/bili_recommendation/data/go_bili_recommendation_repository.dart';
+import '../features/bili_recommendation/application/bili_ai_repository.dart';
+import '../features/bili_recommendation/data/go_bili_ai_repository.dart';
 import '../features/bili_recommendation/data/bili_extension_pairing_store.dart';
 import '../features/feed/application/home_controller.dart';
 import '../features/feed/application/watch_later_removal_controller.dart';
@@ -140,6 +142,7 @@ import '../features/live/data/api_live_repository.dart';
 import '../features/live/application/live_card_preview_controller.dart';
 import '../features/playback/data/local_progress_store.dart';
 import '../features/settings/application/settings_controller.dart';
+import '../features/settings/application/bili_ai_settings_controller.dart';
 import '../features/settings/application/cdn_speed_test_controller.dart';
 import '../features/settings/data/api_cdn_speed_test_repository.dart';
 import '../features/settings/application/app_update_controller.dart';
@@ -181,6 +184,7 @@ class AppDependencies {
     this._appRecommendationCredentials,
     this._goBackendProcess,
     this._browserExtension,
+    this._biliAiRepository,
   );
 
   final AppDatabase database;
@@ -190,6 +194,7 @@ class AppDependencies {
   final GoBackendProcess _goBackendProcess;
   final BrowserExtensionConnection? _browserExtension;
   final CredentialStore _appRecommendationCredentials;
+  final GoBiliAiRepository? _biliAiRepository;
   late final appRecommendationIdentity = AppRecommendationIdentityStore(
     database: database,
     credentials: _appRecommendationCredentials,
@@ -267,6 +272,7 @@ class AppDependencies {
   static Future<AppDependencies> create({
     CredentialStore? credentials,
     CredentialStore? appRecommendationCredentials,
+    CredentialStore? biliAiCredentials,
     CredentialStore? goBackendCredentials,
     CredentialStore? extensionPairingCredentials,
     String? goBackendExecutablePath,
@@ -523,6 +529,24 @@ class AppDependencies {
       ),
       manageBundledExtension: desktop,
     );
+    final aiCredentials =
+        biliAiCredentials ??
+        SystemCredentialStore(keyPrefix: 'bilisail.ai_configuration.v1');
+    final goBackendClient = goBackendProcess.apiClient;
+    final biliAiRepository = goBackendClient == null
+        ? null
+        : GoBiliAiRepository(goBackendClient, credentials: aiCredentials);
+    if (biliAiRepository != null) {
+      // Restore independently stored Chat/Embedding keys before the app can
+      // issue recommendation or chat requests. AI setup failures never prevent
+      // the existing BiliSail client from starting; Settings surfaces them.
+      unawaited(
+        biliAiRepository.initialize().then<void>(
+          (_) {},
+          onError: (Object _) {},
+        ),
+      );
+    }
     final browserExtension = desktop && goBackendProcess.status.isReady
         ? BrowserExtensionConnection(
             backend: goBackendProcess,
@@ -564,6 +588,7 @@ class AppDependencies {
           SystemCredentialStore(keyPrefix: 'bilisail.app_recommendation.v1'),
       goBackendProcess,
       browserExtension,
+      biliAiRepository,
     );
     if (coreLog != null) {
       androidDownloadStorage?.startMediaScanLogging(coreLog);
@@ -663,6 +688,13 @@ class AppDependencies {
           biliRecommendationRepositoryProvider.overrideWithValue(
             GoBiliRecommendationRepository(goBackendClient),
           ),
+        biliAiConfigurationRepositoryProvider.overrideWithValue(
+          _biliAiRepository,
+        ),
+        biliSemanticSearchRepositoryProvider.overrideWithValue(
+          _biliAiRepository,
+        ),
+        biliAiChatRepositoryProvider.overrideWithValue(_biliAiRepository),
         castMediaRepositoryProvider.overrideWithValue(
           ApiCastMediaRepository(
             api,

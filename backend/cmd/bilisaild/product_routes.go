@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/CKopoer/BiliSail/backend/extensionbridge"
+	"github.com/CKopoer/BiliSail/backend/internal/ai"
 	"github.com/CKopoer/BiliSail/backend/internal/recommendation"
 	"github.com/CKopoer/BiliSail/backend/internal/recommendationapi"
 	"github.com/CKopoer/BiliSail/backend/internal/sqlite"
@@ -39,6 +40,10 @@ func registerProductRoutes(
 
 	service := recommendation.New(store, store, recommendation.Options{})
 	for pattern, handler := range recommendationapi.Routes(service, authenticator) {
+		mux.Handle(pattern, handler)
+	}
+	aiService := ai.NewService(store, service, time.Now)
+	for pattern, handler := range aiService.AIHandlers(authenticator) {
 		mux.Handle(pattern, handler)
 	}
 	return registerLegacyExtensionBridge(mux, extensionOptions)

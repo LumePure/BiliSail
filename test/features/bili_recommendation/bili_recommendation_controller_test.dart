@@ -637,12 +637,14 @@ final class _RecommendationRepository implements BiliRecommendationRepository {
   Future<BiliRecommendationProfile> rebuildProfile({
     required BiliSailAccount account,
     required RequestCancellation cancellation,
+    bool model = false,
   }) => throw UnimplementedError();
 
   @override
   Future<BiliRecommendationProfile> generateProbes({
     required BiliSailAccount account,
     required RequestCancellation cancellation,
+    bool model = false,
   }) => throw UnimplementedError();
 
   @override

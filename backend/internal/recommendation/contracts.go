@@ -27,17 +27,19 @@ type StartInput struct {
 	Mode           string    `json:"mode,omitempty"` // ranked (default), surprise
 }
 type Run struct {
-	Replayed         bool      `json:"replayed,omitempty"`
-	ID               string    `json:"id"`
-	CreatedAtMs      int64     `json:"createdAtMs"`
-	Accounts         []Account `json:"accounts"`
-	Mode             string    `json:"mode"`
-	Count            int       `json:"count"`
-	DirectorMode     string    `json:"directorMode"`
-	DirectorStrategy string    `json:"directorStrategy,omitempty"`
-	ShadowOrder      []string  `json:"shadowOrder,omitempty"`
-	DecisionOrder    []string  `json:"decisionOrder,omitempty"`
-	ShadowError      string    `json:"shadowError,omitempty"` // safe provider error code; baseline used
+	Replayed          bool               `json:"replayed,omitempty"`
+	ID                string             `json:"id"`
+	CreatedAtMs       int64              `json:"createdAtMs"`
+	Accounts          []Account          `json:"accounts"`
+	Mode              string             `json:"mode"`
+	Count             int                `json:"count"`
+	DirectorMode      string             `json:"directorMode"`
+	DirectorStrategy  string             `json:"directorStrategy,omitempty"`
+	ShadowOrder       []string           `json:"shadowOrder,omitempty"`
+	DecisionOrder     []string           `json:"decisionOrder,omitempty"`
+	ShadowError       string             `json:"shadowError,omitempty"` // safe provider error code; baseline used
+	SemanticStatus    string             `json:"semanticStatus,omitempty"`
+	EmbeddingCoverage *EmbeddingCoverage `json:"embeddingCoverage,omitempty"`
 }
 type Reason struct {
 	Code   string `json:"code"`
@@ -93,19 +95,22 @@ type Options struct {
 }
 
 type Features struct {
-	DirectorMode     string `json:"directorMode"`     // off, shadow, enforce
-	DirectorStrategy string `json:"directorStrategy"` // agent_only, agent_jev, jev_recurrent
-	Jev              bool   `json:"jev"`
-	Cover            bool   `json:"cover"`
-	Keyframes        bool   `json:"keyframes"`
-	Embeddings       bool   `json:"embeddings"`
-	Danmaku          bool   `json:"danmaku"`
+	DirectorMode        string `json:"directorMode"`     // off, shadow, enforce
+	DirectorStrategy    string `json:"directorStrategy"` // agent_only, agent_jev, jev_recurrent
+	Jev                 bool   `json:"jev"`
+	Cover               bool   `json:"cover"`
+	Keyframes           bool   `json:"keyframes"`
+	Embeddings          bool   `json:"embeddings"`
+	Danmaku             bool   `json:"danmaku"`
+	ChatConfigured      bool   `json:"chatConfigured"`
+	EmbeddingConfigured bool   `json:"embeddingConfigured"`
 }
 
 // Providers are supplied by the composition root. No provider discovery,
 // credentials or network transport are owned by the ranking service.
 type Providers struct {
 	Profile    ProfileModel
+	Probes     ProbeModel
 	Agent      Director
 	Jev        Director
 	Cover      Signals
@@ -124,6 +129,19 @@ type Inference struct {
 	Layers      profile.Edit
 	EvidenceIDs map[string][]string // keyed by layer: core, values, roles, surface, preferences
 }
+type ProbeInferenceRequest struct {
+	Scope    profile.Scope
+	Profile  profile.View
+	Evidence []profile.Evidence
+}
+type ProbeProposal struct {
+	Topic       string
+	Kind        string
+	EvidenceIDs []string
+}
+type ProbeModel interface {
+	InferProbes(context.Context, ProbeInferenceRequest) ([]ProbeProposal, error)
+}
 type Director interface {
 	Order(context.Context, DirectorRequest) ([]string, error)
 }
@@ -136,4 +154,16 @@ type DirectorRequest struct {
 }
 type Signals interface {
 	Score(context.Context, profile.Scope, []Entry) (map[string]float64, error)
+}
+
+type EmbeddingCoverage struct {
+	State   string `json:"state"`
+	JobID   string `json:"jobId,omitempty"`
+	Indexed int    `json:"indexed"`
+	Total   int    `json:"total"`
+	Pending int    `json:"pending"`
+}
+
+type EmbeddingCoverageProvider interface {
+	EmbeddingCoverage(context.Context, profile.Scope) (EmbeddingCoverage, error)
 }

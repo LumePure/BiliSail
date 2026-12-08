@@ -30,6 +30,8 @@ BiliSail 默认传入本机 API token、主体和 `bilibili` 来源范围。该 
 - Go 消费方导入 `github.com/CKopoer/BiliSail/backend/sourceapi`。`Repository` 提供候选、行为游标、任务和流端口。进程内组合使用 `internal/sqlite`，按已鉴权的主体与来源、账号传递范围。
 - [OpenBiliClaw 扩展接续](docs/extension-boundary.md) 记录上游线协议和 Go 端接入点。
 - [推荐与账号画像 API v1](docs/recommendation-v1.md) 说明推荐轮次、曝光、反馈、五层画像和探针的独立接入入口。
+- [AI 与语义 API v1](docs/ai-v1.md) 说明模型配置、SQLite 向量索引、语义搜索和流式对话。
+- [本地 AI 与语义 API v1](docs/ai-v1.md) 说明独立的模型配置、候选向量索引、语义推荐和流式对话。
 - [浏览器扩展边界](docs/extension-boundary.md) 记录配对、任务、行为和 Cookie 路由各自的开启条件。
 
 ## 检查

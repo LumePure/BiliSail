@@ -627,6 +627,10 @@ final class BiliRecommendationController
             runId: currentPage.runId,
             items: [...latest.items, ...nextPage.items],
             nextCursor: nextPage.nextCursor,
+            semanticStatus: latest.semanticStatus,
+            embeddingIndexed: latest.embeddingIndexed,
+            embeddingTotal: latest.embeddingTotal,
+            modelRanked: latest.modelRanked || nextPage.modelRanked,
           ),
           loadingMore: false,
           clearError: true,
@@ -710,6 +714,10 @@ final class BiliRecommendationController
                 if (item.rank == rank) item.withFeedback(feedback) else item,
             ],
             nextCursor: latest.nextCursor,
+            semanticStatus: latest.semanticStatus,
+            embeddingIndexed: latest.embeddingIndexed,
+            embeddingTotal: latest.embeddingTotal,
+            modelRanked: latest.modelRanked,
           ),
           clearError: true,
         );
@@ -774,14 +782,20 @@ final class BiliRecommendationController
     }
   }
 
-  Future<void> rebuildProfile() => _updateProfile(
-    (repository, account, cancellation) =>
-        repository.rebuildProfile(account: account, cancellation: cancellation),
+  Future<void> rebuildProfile({bool model = false}) => _updateProfile(
+    (repository, account, cancellation) => repository.rebuildProfile(
+      account: account,
+      cancellation: cancellation,
+      model: model,
+    ),
   );
 
-  Future<void> generateProbes() => _updateProfile(
-    (repository, account, cancellation) =>
-        repository.generateProbes(account: account, cancellation: cancellation),
+  Future<void> generateProbes({bool model = false}) => _updateProfile(
+    (repository, account, cancellation) => repository.generateProbes(
+      account: account,
+      cancellation: cancellation,
+      model: model,
+    ),
   );
 
   Future<void> actOnProbe(String probeId, String action) => _updateProfile(

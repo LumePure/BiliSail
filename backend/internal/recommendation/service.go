@@ -1,6 +1,7 @@
 package recommendation
 
 import (
+	"container/heap"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/CKopoer/BiliSail/backend/internal/profile"
@@ -19,6 +21,7 @@ const (
 	maxPage                   = 100
 	maxAccounts               = 8
 	maxRun                    = 200
+	maxRankPoolPerAccount     = 400
 	maxCandidatesPerAccount   = 2000
 	maxCandidateSnapshotBytes = 16 * 1024 * 1024
 	modelBudget               = 8 * time.Second
@@ -29,9 +32,13 @@ var accountPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$`)
 var requestKeyPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$`)
 
 type Service struct {
-	sources   Sources
-	store     Store
-	now       func() time.Time
+	sources Sources
+	store   Store
+	now     func() time.Time
+	config  atomic.Pointer[serviceConfig]
+}
+
+type serviceConfig struct {
 	features  Features
 	providers Providers
 }
@@ -46,10 +53,16 @@ func New(sources Sources, store Store, o Options) *Service {
 	if o.Features.DirectorStrategy == "" {
 		o.Features.DirectorStrategy = "agent_jev"
 	}
-	return &Service{sources: sources, store: store, now: o.Now, features: o.Features, providers: o.Providers}
+	service := &Service{sources: sources, store: store, now: o.Now}
+	service.config.Store(&serviceConfig{features: o.Features, providers: o.Providers})
+	return service
 }
 
-func (s *Service) Features() Features { return s.features }
+func (s *Service) ConfigureAI(features Features, providers Providers) {
+	s.config.Store(&serviceConfig{features: features, providers: providers})
+}
+
+func (s *Service) Features() Features { return s.config.Load().features }
 
 func bad(code, message string) error      { return sourceapi.Error(http.StatusBadRequest, code, message) }
 func conflict(code, message string) error { return sourceapi.Error(http.StatusConflict, code, message) }
@@ -155,6 +168,7 @@ func (s *Service) snapshots(ctx context.Context, tx Tx, scopes []profile.Scope, 
 }
 
 func (s *Service) Start(ctx context.Context, p sourceapi.Principal, scope profile.Scope, input StartInput) (Run, error) {
+	config := s.config.Load()
 	if input.IdempotencyKey != "" && !requestKeyPattern.MatchString(input.IdempotencyKey) {
 		return Run{}, bad("invalid_idempotency_key", "use a 1 to 128 character request key")
 	}
@@ -193,7 +207,7 @@ func (s *Service) Start(ctx context.Context, p sourceapi.Principal, scope profil
 			return replay, err
 		}
 	}
-	if err := s.checkProviders(); err != nil {
+	if err := s.checkProviders(config); err != nil {
 		return Run{}, err
 	}
 	for _, sc := range scopes {
@@ -206,7 +220,12 @@ func (s *Service) Start(ctx context.Context, p sourceapi.Principal, scope profil
 		return Run{}, err
 	}
 	now := s.now().UnixMilli()
-	run := Run{ID: id, Accounts: accounts, Mode: input.Mode, CreatedAtMs: now, DirectorMode: s.features.DirectorMode, DirectorStrategy: s.features.DirectorStrategy}
+	run := Run{ID: id, Accounts: accounts, Mode: input.Mode, CreatedAtMs: now, DirectorMode: config.features.DirectorMode, DirectorStrategy: config.features.DirectorStrategy}
+	if config.features.Embeddings {
+		run.SemanticStatus = "indexing"
+	} else {
+		run.SemanticStatus = "disabled"
+	}
 	var entries []Entry
 	var snapshots map[Account]accountSnapshot
 	err = s.store.LearningTx(ctx, func(tx Tx) error {
@@ -220,24 +239,38 @@ func (s *Service) Start(ctx context.Context, p sourceapi.Principal, scope profil
 	remainingBytes := maxCandidateSnapshotBytes
 	for _, sc := range scopes {
 		acc := Account{Source: sc.Source, Account: sc.Account}
-		_, err := s.scanCandidates(ctx, sc, func(candidate sourceapi.Candidate) error {
+		pool := make(entryPool, 0, maxRankPoolPerAccount)
+		_, err := s.walkCandidatePages(ctx, sc, 0, func(candidate sourceapi.Candidate) error {
 			e, ok := score(candidate, acc, snapshots[acc], now)
 			if !ok || (input.Mode == "surprise" && !surpriseEligible(e, snapshots[acc])) {
 				return nil
 			}
 			size := candidatePayloadBytes(candidate)
+			atCapacity := len(pool) == maxRankPoolPerAccount
+			if atCapacity {
+				if !ranksBefore(e, pool[0]) {
+					return nil
+				}
+				size -= candidatePayloadBytes(pool[0].Candidate)
+			}
 			if size > remainingBytes {
 				return sourceapi.Error(http.StatusRequestEntityTooLarge, "candidate_snapshot_too_large", "eligible candidate data exceeds 16 MiB")
 			}
 			remainingBytes -= size
-			entries = append(entries, e)
+			if atCapacity {
+				pool[0] = e
+				heap.Fix(&pool, 0)
+			} else {
+				heap.Push(&pool, e)
+			}
 			return nil
 		})
 		if err != nil {
 			return Run{}, err
 		}
+		entries = append(entries, pool...)
 	}
-	entries, err = s.rank(ctx, scope, entries, snapshots, input.Mode, &run)
+	entries, err = s.rank(ctx, scope, entries, snapshots, input.Mode, &run, config)
 	if err != nil {
 		return Run{}, err
 	}
@@ -259,18 +292,39 @@ func (s *Service) Start(ctx context.Context, p sourceapi.Principal, scope profil
 	return run, nil
 }
 
-// Fixed-size candidate fields and per-entry overhead are bounded by the scan count.
+// Fixed-size fields and per-entry overhead are bounded by the ranking pool.
 func candidatePayloadBytes(c sourceapi.Candidate) int {
 	return len(c.CandidateID) + len(c.PlatformItemID) + len(c.Kind) + len(c.Visibility) +
 		len(c.URL) + len(c.Title) + len(c.Description) + len(c.Metadata)
 }
 
-// scanCandidates reports whether it reached the end of the source pool.
-// Rankings intentionally use a capped window; probe generation requires a complete scan.
+type entryPool []Entry
+
+func (p entryPool) Len() int           { return len(p) }
+func (p entryPool) Less(i, j int) bool { return ranksBefore(p[j], p[i]) }
+func (p entryPool) Swap(i, j int)      { p[i], p[j] = p[j], p[i] }
+func (p *entryPool) Push(value any)    { *p = append(*p, value.(Entry)) }
+func (p *entryPool) Pop() any {
+	last := len(*p) - 1
+	entry := (*p)[last]
+	(*p)[last] = Entry{}
+	*p = (*p)[:last]
+	return entry
+}
+
 func (s *Service) scanCandidates(ctx context.Context, scope profile.Scope, visit func(sourceapi.Candidate) error) (bool, error) {
+	return s.walkCandidatePages(ctx, scope, maxCandidatesPerAccount, visit)
+}
+
+// A zero budget traverses the full source; the caller owns its retained pool.
+func (s *Service) walkCandidatePages(ctx context.Context, scope profile.Scope, budget int, visit func(sourceapi.Candidate) error) (bool, error) {
 	after := ""
-	for remaining := maxCandidatesPerAccount; remaining > 0; {
-		limit := min(remaining, maxPage)
+	remaining := budget
+	for budget == 0 || remaining > 0 {
+		limit := maxPage
+		if budget != 0 {
+			limit = min(remaining, maxPage)
+		}
 		page, err := s.sources.ListCandidates(ctx, scope.Principal, scope.Source, scope.Account, after, limit)
 		if err != nil {
 			return false, err
@@ -283,7 +337,9 @@ func (s *Service) scanCandidates(ctx context.Context, scope profile.Scope, visit
 				return false, err
 			}
 		}
-		remaining -= len(page.Items)
+		if budget != 0 {
+			remaining -= len(page.Items)
+		}
 		if page.NextCursor == "" {
 			return true, nil
 		}

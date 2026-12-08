@@ -100,6 +100,7 @@
 | [推荐流设置](recommendation-settings-design.md) | PiliPlus 11 项对应、查询级过滤与刷新保留、性能约束及验证 |
 | [App 推荐接入](app-recommendation-design.md) | Web/App 来源、独立设备标识、扫码授权、安全凭据及服务端反馈 |
 | [Go 推荐与账号画像 API](../backend/docs/recommendation-v1.md) | 轮次快照、反馈撤回、五层画像、历史证据补放及兴趣/避雷探针 |
+| [哔帆 AI 工作台](validation/bilisail-ai-workspace.md) | 聊天和向量模型配置、内容语义搜索、推荐重排与画像更新 |
 | [本机推荐与扩展验证](validation/local-go-recommendation.md) | BiliSail 入口、Go 进程与扩展配对、联合验证和 Comet 恢复记录 |
 | [从浏览器登录哔帆](validation/browser-cookie-import.md) | 扩展配对、Cookie 导入窗口与账号核验 |
 | [推荐内容库](../backend/docs/recommendation-library.md) | 本地收藏、稍后再看、推荐历史、恢复和 v1 API |

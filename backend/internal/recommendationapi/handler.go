@@ -35,6 +35,7 @@ type Service interface {
 	RetractEvent(context.Context, sourceapi.Principal, profile.Scope, int64) error
 	Propose(context.Context, sourceapi.Principal, profile.Scope, string, string) (profile.Probe, error)
 	GenerateProbes(context.Context, sourceapi.Principal, profile.Scope) (profile.View, error)
+	GenerateProbesWithModel(context.Context, sourceapi.Principal, profile.Scope, bool) (profile.View, error)
 	Discovery(context.Context, sourceapi.Principal, profile.Scope) (rec.DiscoveryHints, error)
 	ProbeAction(context.Context, sourceapi.Principal, profile.Scope, string, string) (profile.View, error)
 }
@@ -223,8 +224,20 @@ func Routes(s Service, auth sourceapi.Authenticator) map[string]http.Handler {
 		}
 		return s.Propose(r.Context(), r.p, r.scope, input.Topic, input.Kind)
 	})
-	route("POST "+profilePath+"/probes:generate", 200, func(_ http.ResponseWriter, r request) (any, error) {
-		return s.GenerateProbes(r.Context(), r.p, r.scope)
+	route("POST "+profilePath+"/probes:generate", 200, func(w http.ResponseWriter, r request) (any, error) {
+		if r.ContentLength == 0 {
+			return s.GenerateProbes(r.Context(), r.p, r.scope)
+		}
+		input, err := decode[struct {
+			Mode string `json:"mode,omitempty"`
+		}](w, r)
+		if err != nil {
+			return nil, err
+		}
+		if input.Mode != "" && input.Mode != "model" {
+			return nil, sourceapi.Error(400, "invalid_probe_mode", "mode must be model when provided")
+		}
+		return s.GenerateProbesWithModel(r.Context(), r.p, r.scope, input.Mode == "model")
 	})
 	route("POST "+profilePath+"/probes/{probe}", 200, func(w http.ResponseWriter, r request) (any, error) {
 		input, err := decode[struct {

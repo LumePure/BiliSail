@@ -275,7 +275,8 @@ func (s *Service) Rebuild(ctx context.Context, p sourceapi.Principal, scope prof
 	if err := s.authorize(ctx, p, scope); err != nil {
 		return profile.View{}, err
 	}
-	if s.providers.Profile == nil {
+	config := s.config.Load()
+	if config.providers.Profile == nil {
 		return profile.View{}, unavailable("profile model")
 	}
 	if err := s.syncEvents(ctx, scope); err != nil {
@@ -304,7 +305,7 @@ func (s *Service) Rebuild(ctx context.Context, p sourceapi.Principal, scope prof
 	}
 	call, cancel := context.WithTimeout(ctx, modelBudget)
 	defer cancel()
-	inference, err := s.providers.Profile.Infer(call, InferenceRequest{Scope: scope, Evidence: active})
+	inference, err := config.providers.Profile.Infer(call, InferenceRequest{Scope: scope, Evidence: active})
 	if err != nil || call.Err() != nil {
 		return profile.View{}, failed("profile model")
 	}
