@@ -53,13 +53,21 @@ type Correction struct {
 	Polarity string `json:"polarity"` // prefer, avoid, neutral, or empty (release)
 }
 type Topic struct {
-	Name     string  `json:"name"`
-	Polarity string  `json:"polarity"`
-	State    string  `json:"state"`
-	Weight   float64 `json:"weight"`
-	Count    int     `json:"evidenceCount"`
-	LastAtMs int64   `json:"lastEvidenceAtMs,omitempty"`
-	Manual   bool    `json:"manual"`
+	Name      string  `json:"name"`
+	Polarity  string  `json:"polarity"`
+	State     string  `json:"state"`
+	Weight    float64 `json:"weight"`
+	Count     int     `json:"evidenceCount"`
+	LastAtMs  int64   `json:"lastEvidenceAtMs,omitempty"`
+	Manual    bool    `json:"manual"`
+	LocalOnly bool    `json:"-"`
+	Inferred  bool    `json:"-"`
+}
+
+type InferredInterest struct {
+	Name        string   `json:"name"`
+	Polarity    string   `json:"polarity"`
+	EvidenceIDs []string `json:"evidenceIds"`
 }
 type Evidence struct {
 	LedgerID      int64    `json:"ledgerId"`
@@ -112,11 +120,13 @@ type View struct {
 // State stores the editable overlay separately from model output and evidence.
 // Replaying behavioral facts can never overwrite an explicit correction.
 type State struct {
-	Manual        Edit
-	Inferred      Edit
-	ModelEvidence map[string][]string
-	Corrections   map[string]string
-	Probes        []Probe
+	Manual              Edit
+	Inferred            Edit
+	ModelEvidence       map[string][]string
+	ModelInterests      []InferredInterest `json:",omitempty"`
+	ModelInterestsLocal bool               `json:",omitempty"`
+	Corrections         map[string]string
+	Probes              []Probe
 }
 
 func (e Edit) Validate() error {
@@ -197,6 +207,8 @@ func Weight(kind string) float64 {
 		return 0.25
 	case "view":
 		return 0.1
+	case "watch.quick":
+		return 0.075
 	case "coin", "comment":
 		return 0.5
 	case "dislike":
@@ -263,6 +275,8 @@ type topicEvidence struct {
 	sum         float64
 	matured     bool
 	ids         []string
+	localOnly   bool
+	inferred    bool
 }
 
 func (s State) Project(evidence []Evidence, cursor, now int64) View {
@@ -286,32 +300,58 @@ func (s State) Project(evidence []Evidence, cursor, now int64) View {
 		v.Preferences = *edit.Preferences
 	}
 	topics := make(map[string]*topicEvidence)
+	claims := make(map[string][]InferredInterest)
+	active := make(map[string]bool, len(evidence))
+	for _, item := range evidence {
+		active[item.ID] = item.RetractedAtMs == 0
+	}
+	for _, interest := range s.ModelInterests {
+		if len(interest.EvidenceIDs) == 0 || slices.ContainsFunc(interest.EvidenceIDs, func(id string) bool { return !active[id] }) {
+			continue
+		}
+		for _, id := range interest.EvidenceIDs {
+			claims[id] = append(claims[id], interest)
+		}
+	}
+	add := func(key string, ev Evidence, weight float64, inferred, localOnly bool) {
+		at := min(ev.AtMs, now)
+		info := topics[key]
+		if info == nil {
+			info = &topicEvidence{first: at, last: at}
+			topics[key] = info
+		}
+		if at-info.last >= 30*DayMs {
+			info.matured = true
+		}
+		if at-info.last >= 60*DayMs {
+			info.sum = 0
+		}
+		info.last = at
+		info.count++
+		info.sum += weight
+		info.localOnly = info.localOnly || localOnly
+		info.inferred = info.inferred || inferred
+		if len(info.ids) == 8 {
+			info.ids = info.ids[1:]
+		}
+		info.ids = append(info.ids, ev.ID)
+	}
 	for _, ev := range evidence {
 		w := Weight(ev.Kind)
 		if w == 0 || ev.RetractedAtMs != 0 {
 			continue
 		}
-		at := min(ev.AtMs, now)
 		for _, key := range ev.Topics {
-			info := topics[key]
-			if info == nil {
-				info = &topicEvidence{first: at, last: at}
-				topics[key] = info
+			if !slices.ContainsFunc(claims[ev.ID], func(interest InferredInterest) bool { return interest.Name == key }) {
+				add(key, ev, w, false, false)
 			}
-			// Evidence arrives in occurrence order. A live signal revives a dormant topic.
-			if at-info.last >= 30*DayMs {
-				info.matured = true
+		}
+		for _, interest := range claims[ev.ID] {
+			weight := math.Abs(w)
+			if interest.Polarity == "avoid" {
+				weight = -weight
 			}
-			if at-info.last >= 60*DayMs {
-				info.sum = 0
-			}
-			info.last = at
-			info.count++
-			info.sum += w
-			if len(info.ids) == 8 {
-				info.ids = info.ids[1:]
-			}
-			info.ids = append(info.ids, ev.ID)
+			add(interest.Name, ev, weight, true, s.ModelInterestsLocal)
 		}
 	}
 	for key := range s.Corrections {
@@ -326,7 +366,7 @@ func (s State) Project(evidence []Evidence, cursor, now int64) View {
 	sort.Strings(names)
 	for _, name := range names {
 		e := topics[name]
-		t := Topic{Name: name, Count: e.count, LastAtMs: e.last, Polarity: "neutral", State: "trial", Weight: min(1, math.Abs(e.sum)/5)}
+		t := Topic{Name: name, Count: e.count, LastAtMs: e.last, Polarity: "neutral", State: "trial", Weight: min(1, math.Abs(e.sum)/5), LocalOnly: e.localOnly, Inferred: e.inferred}
 		if e.sum > 0 {
 			t.Polarity = "prefer"
 		} else if e.sum < 0 {
@@ -365,6 +405,16 @@ func (s State) Project(evidence []Evidence, cursor, now int64) View {
 	for _, p := range s.Probes {
 		v.Probes = append(v.Probes, p.Observe(evidence, now))
 	}
+	sort.SliceStable(v.Interests, func(i, j int) bool {
+		a, b := v.Interests[i], v.Interests[j]
+		if a.Manual != b.Manual {
+			return a.Manual
+		}
+		if a.Inferred != b.Inferred {
+			return a.Inferred
+		}
+		return false
+	})
 	return v
 }
 

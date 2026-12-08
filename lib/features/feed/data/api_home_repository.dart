@@ -405,6 +405,7 @@ final class ApiHomeRepository
     authorMid: item.authorMid,
     duration: item.duration,
     publishedAt: item.publishedAt,
+    favoritedAt: item.favoritedAt,
     publishText: item.publishText,
     playCountText: item.playCountText,
     danmakuCountText: item.danmakuCountText,

@@ -618,6 +618,7 @@ final class ProfileClient {
       title: name is String && name.trim().isEmpty ? 'UID $id' : _text(name, e),
       subtitle: _string(item['sign']),
       coverUrl: _uri(item['face']),
+      followedAt: _date(item['mtime']),
     );
   }
 

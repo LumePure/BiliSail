@@ -63,6 +63,7 @@ final class BiliSailSourceCandidate {
     this.visibility = 'public',
     this.description,
     this.publishedAtMs,
+    this.favoritedAtMs,
     Map<String, Object?> metadata = const {},
   }) : metadata = Map.unmodifiable(metadata);
 
@@ -73,6 +74,7 @@ final class BiliSailSourceCandidate {
   final String visibility;
   final String? description;
   final int? publishedAtMs;
+  final int? favoritedAtMs;
   final Map<String, Object?> metadata;
 
   Map<String, Object?> toCandidateInput() => {
@@ -449,7 +451,11 @@ final class BiliSailDataAdapter {
             kind: 'creator',
             url: 'https://space.bilibili.com/${item.id}',
             title: item.title,
+            description: item.subtitle,
             coverUrl: item.coverUrl?.toString(),
+            metadata: {
+              'followedAtMs': ?item.followedAt?.millisecondsSinceEpoch,
+            },
           ),
       ],
       hasMore: result.hasMore,
@@ -736,6 +742,7 @@ BiliSailSourceCandidate? _favoriteCandidate(HomeEntry entry) {
     visibility: entry.isPrivate == true ? 'private' : 'public',
     description: entry.description,
     publishedAt: entry.publishedAt,
+    favoritedAt: entry.favoritedAt,
     coverUrl: entry.coverUrl?.toString(),
     metadata: {
       'authorName': entry.authorName,
@@ -758,6 +765,7 @@ BiliSailSourceCandidate _candidate({
   String visibility = 'public',
   String? description,
   DateTime? publishedAt,
+  DateTime? favoritedAt,
   String? coverUrl,
   Map<String, Object?> metadata = const {},
 }) {
@@ -795,6 +803,7 @@ BiliSailSourceCandidate _candidate({
     platformItemId: canonicalId,
     kind: kind,
     url: url,
+    favoritedAtMs: favoritedAt?.millisecondsSinceEpoch,
     title: cleanTitle,
     visibility: visibility,
     description: cleanDescription.isEmpty ? null : cleanDescription,

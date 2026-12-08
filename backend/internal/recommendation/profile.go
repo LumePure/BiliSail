@@ -29,6 +29,8 @@ func normalizeEvent(kind string, m contentMetadata) string {
 			return "watch.completed"
 		case m.WatchSeconds >= 30:
 			return "watch.progress"
+		case kind == "watch" && m.SourceHistory && m.VideoDurationSeconds > 0 && m.WatchSeconds >= 0:
+			return "watch.quick"
 		default:
 			if kind == "watch" {
 				return ""
@@ -292,14 +294,7 @@ func (s *Service) Rebuild(ctx context.Context, p sourceapi.Principal, scope prof
 	if err != nil {
 		return profile.View{}, err
 	}
-	active := make([]profile.Evidence, 0, 100)
-	for i := len(snapshot.evidence) - 1; i >= 0 && len(active) < 100; i-- {
-		if snapshot.evidence[i].RetractedAtMs == 0 {
-			e := snapshot.evidence[i]
-			e.Topics = slices.Clone(e.Topics)
-			active = append(active, e)
-		}
-	}
+	active := sampleProfileEvidence(snapshot.evidence)
 	if len(active) == 0 {
 		return profile.View{}, conflict("no_profile_evidence", "no active evidence is available for inference")
 	}
@@ -318,6 +313,8 @@ func (s *Service) Rebuild(ctx context.Context, p sourceapi.Principal, scope prof
 		}
 		current.state.Inferred = inference.Layers
 		current.state.ModelEvidence = inference.EvidenceIDs
+		current.state.ModelInterests = inference.Interests
+		current.state.ModelInterestsLocal = inference.InterestsLocal
 		return nil
 	})
 }
@@ -340,6 +337,37 @@ func validateInference(result Inference, evidence []profile.Evidence) error {
 	ids := make(map[string]bool, len(evidence))
 	for _, e := range evidence {
 		ids[e.ID] = true
+	}
+	if len(result.Interests) > 24 {
+		return invalidProvider("profile model")
+	}
+	topics := make(map[string]bool, len(result.Interests))
+	for i, interest := range result.Interests {
+		name := profile.NormalizeTopic(interest.Name)
+		if name == "" || topics[name] || (interest.Polarity != "prefer" && interest.Polarity != "avoid") ||
+			len(interest.EvidenceIDs) == 0 || len(interest.EvidenceIDs) > 20 {
+			return invalidProvider("profile model")
+		}
+		topics[name] = true
+		refs := make(map[string]bool, len(interest.EvidenceIDs))
+		support := false
+		for _, id := range interest.EvidenceIDs {
+			if !ids[id] || refs[id] {
+				return invalidProvider("profile model")
+			}
+			refs[id] = true
+		}
+		for _, event := range evidence {
+			if refs[event.ID] && (interest.Polarity == "avoid" && profile.Weight(event.Kind) < 0 ||
+				interest.Polarity == "prefer" && profile.Weight(event.Kind) > 0 && event.Kind != "watch.quick") {
+				support = true
+				break
+			}
+		}
+		if !support {
+			return invalidProvider("profile model")
+		}
+		result.Interests[i].Name = name
 	}
 	fields := map[string]bool{"core": result.Layers.Core != nil, "values": result.Layers.Values != nil,
 		"roles": result.Layers.Roles != nil, "surface": result.Layers.Surface != nil, "preferences": result.Layers.Preferences != nil}

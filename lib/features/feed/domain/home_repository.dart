@@ -27,6 +27,7 @@ final class HomeEntry {
     this.authorMid,
     this.duration,
     this.publishedAt,
+    this.favoritedAt,
     this.publishText = '',
     this.playCountText = '',
     this.danmakuCountText = '',
@@ -56,6 +57,7 @@ final class HomeEntry {
   final String? authorMid;
   final Duration? duration;
   final DateTime? publishedAt;
+  final DateTime? favoritedAt;
   final String publishText;
   final String playCountText;
   final String danmakuCountText;

@@ -309,6 +309,16 @@ func TestModelProfilePreservesLastGoodResultAndReportsProviderError(t *testing.T
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		if strings.HasPrefix(request.Messages[0].Content, "Extract concrete Bilibili") {
+			if !strings.Contains(request.Messages[1].Content, "Aquarium fish") {
+				t.Error("interest extraction received no title for its candidate")
+			}
+			content := fmt.Sprintf(`{"interests":[{"name":"水族造景","polarity":"prefer","evidenceIds":[%q]}]}`, input.Evidence[0].ID)
+			_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{
+				"finish_reason": "stop", "message": map[string]string{"content": content},
+			}}})
+			return
+		}
 		var content string
 		switch calls.Add(1) {
 		case 1:
@@ -337,11 +347,26 @@ func TestModelProfilePreservesLastGoodResultAndReportsProviderError(t *testing.T
 		t.Fatal(err)
 	}
 	assertCall(t, h, http.MethodPost, accountPath+"/profile/rebuild", `{"model":true}`, 200, "retained profile")
+	assertCall(t, h, http.MethodGet, accountPath+"/profile", "", 200, "水族造景")
 	assertCall(t, h, http.MethodPost, accountPath+"/profile/rebuild", `{"model":true}`, 502, "invalid_provider_result")
 	assertCall(t, h, http.MethodGet, accountPath+"/profile", "", 200, "retained profile")
 	response := assertCall(t, h, http.MethodPost, accountPath+"/profile/rebuild", `{"model":true}`, 503, "ai_provider_rate_limited")
 	if strings.Contains(response.Body.String(), "private upstream body") {
 		t.Fatal("response leaked upstream error body")
+	}
+	evidence := assertCall(t, h, http.MethodGet, accountPath+"/profile/evidence", "", 200, "liked")
+	var page struct {
+		Data struct {
+			Items []profile.Evidence `json:"items"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(evidence.Body.Bytes(), &page); err != nil || len(page.Data.Items) != 1 {
+		t.Fatalf("profile evidence page: %s", evidence.Body.String())
+	}
+	assertCall(t, h, http.MethodDelete, fmt.Sprintf("%s/profile/evidence/%d", accountPath, page.Data.Items[0].Sequence), "", 200, "ok")
+	result := assertCall(t, h, http.MethodGet, accountPath+"/profile", "", 200, "interests")
+	if strings.Contains(result.Body.String(), "水族造景") {
+		t.Fatal("model interest survived retraction of its underlying evidence")
 	}
 }
 
@@ -358,7 +383,9 @@ func TestModelProfileProbesAndDirectorAreActuallyInvoked(t *testing.T) {
 		}
 		system, user := request.Messages[0].Content, request.Messages[1].Content
 		var output any
-		if strings.Contains(system, "rank already-filtered") {
+		if strings.HasPrefix(system, "Extract concrete Bilibili") {
+			output = map[string]any{"interests": []any{}}
+		} else if strings.Contains(system, "rank already-filtered") {
 			seen <- "director"
 			output = map[string]any{"candidateIds": []string{"bilibili:b", "bilibili:a"}}
 		} else {

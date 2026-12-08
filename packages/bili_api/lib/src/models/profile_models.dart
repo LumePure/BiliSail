@@ -81,6 +81,7 @@ final class ApiProfileEntry {
     this.watchProgress,
     this.userMid,
     this.publishedAt,
+    this.followedAt,
     this.count,
     this.collectionId,
     this.isSeries = false,
@@ -97,6 +98,7 @@ final class ApiProfileEntry {
   final double? watchProgress;
   final String? userMid;
   final DateTime? publishedAt;
+  final DateTime? followedAt;
   final int? count;
   final String? collectionId, seasonId;
   final bool isSeries;

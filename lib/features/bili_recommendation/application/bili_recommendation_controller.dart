@@ -329,11 +329,26 @@ final class BiliRecommendationController
 
         final seenEvents = <String>{};
         final sources = [
-          ('历史', adapter.historyPages(cancellation: cancellation), history),
-          ('收藏', adapter.favoritePages(cancellation: cancellation), favorites),
-          ('关注', adapter.followingPages(cancellation: cancellation), following),
+          (
+            '历史',
+            adapter.historyPages(cancellation: cancellation),
+            history,
+            _historyWatchEvent,
+          ),
+          (
+            '收藏',
+            adapter.favoritePages(cancellation: cancellation),
+            favorites,
+            _favoriteSnapshotEvent,
+          ),
+          (
+            '关注',
+            adapter.followingPages(cancellation: cancellation),
+            following,
+            null,
+          ),
         ];
-        for (final (label, pages, synced) in sources) {
+        for (final (label, pages, synced, eventForCandidate) in sources) {
           checkActive();
           state = state.copyWith(
             sourceSyncProgress: '正在同步$label，已保存 ${totals()}',
@@ -355,21 +370,21 @@ final class BiliRecommendationController
               synced.addAll(pending.keys);
             }
             checkActive();
-            if (identical(synced, history)) {
-              final events = <BiliSailBehaviorEvent>[];
+            final events = <BiliSailBehaviorEvent>[];
+            if (eventForCandidate != null) {
               for (final candidate in page.items) {
-                final event = _historyWatchEvent(candidate);
+                final event = eventForCandidate(candidate);
                 if (event != null && seenEvents.add(event.platformEventId)) {
                   events.add(event);
                 }
               }
-              if (events.isNotEmpty) {
-                await repository.recordSourceEvents(
-                  account: account,
-                  events: events,
-                  cancellation: cancellation,
-                );
-              }
+            }
+            if (events.isNotEmpty) {
+              await repository.recordSourceEvents(
+                account: account,
+                events: events,
+                cancellation: cancellation,
+              );
             }
             checkActive();
             state = state.copyWith(
@@ -425,7 +440,7 @@ final class BiliRecommendationController
     if (watchedAtMs is! int ||
         watchedAtMs <= 0 ||
         positionMs is! int ||
-        positionMs < 30000 ||
+        positionMs < 0 ||
         durationMs is! int ||
         durationMs <= 0) {
       return null;
@@ -439,6 +454,26 @@ final class BiliRecommendationController
         'platformItemId': candidate.platformItemId,
         'watchSeconds': positionMs / 1000,
         'videoDurationSeconds': durationMs / 1000,
+        // Short imported watches can inform the profile. Preserve the
+        // payload of observations already recorded by earlier versions.
+        if (positionMs < 30000) 'sourceHistory': true,
+      },
+    );
+  }
+
+  BiliSailBehaviorEvent? _favoriteSnapshotEvent(
+    BiliSailSourceCandidate candidate,
+  ) {
+    final favoritedAtMs = candidate.favoritedAtMs;
+    if (favoritedAtMs == null || favoritedAtMs <= 0) return null;
+    return BiliSailBehaviorEvent(
+      platformEventId: 'favorite-${candidate.platformItemId}-$favoritedAtMs',
+      platformItemId: candidate.platformItemId,
+      occurredAtMs: favoritedAtMs,
+      metadata: {
+        'action': 'favorite',
+        'platformItemId': candidate.platformItemId,
+        'snapshot': true,
       },
     );
   }

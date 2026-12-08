@@ -390,6 +390,7 @@ class ApiProfileRepository
       watchProgress: e.watchProgress,
       userId: e.userMid == null ? null : UserId(e.userMid!),
       publishedAt: e.publishedAt,
+      followedAt: e.followedAt,
       count: e.count,
       collection: switch (e.collectionId) {
         final id? => ProfileCollectionId(id, isSeries: e.isSeries),

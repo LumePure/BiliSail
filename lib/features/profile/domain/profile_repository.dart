@@ -169,6 +169,7 @@ final class ProfileEntry {
     this.watchProgress,
     this.userId,
     this.publishedAt,
+    this.followedAt,
     this.count,
     this.collection,
     this.seasonId,
@@ -184,6 +185,7 @@ final class ProfileEntry {
   final double? watchProgress;
   final UserId? userId;
   final DateTime? publishedAt;
+  final DateTime? followedAt;
   final int? count;
   final ProfileCollectionId? collection;
   final String? seasonId;

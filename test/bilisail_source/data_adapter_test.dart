@@ -215,12 +215,17 @@ void main() {
         ], hasMore: false),
       );
       final following = _FollowingRepository(
-        const ProfilePage(
+        ProfilePage(
           items: [
             ProfileEntry(
               id: '7788',
               title: 'Followed creator',
+              subtitle: 'Creator signature',
               kind: ProfileEntryKind.user,
+              followedAt: DateTime.fromMillisecondsSinceEpoch(
+                1710000000000,
+                isUtc: true,
+              ),
             ),
           ],
           hasMore: false,
@@ -246,6 +251,8 @@ void main() {
       expect(following.owner?.value, '12345678');
       expect(followed.items.single.kind, 'creator');
       expect(followed.items.single.platformItemId, 'mid7788');
+      expect(followed.items.single.description, 'Creator signature');
+      expect(followed.items.single.metadata['followedAtMs'], 1710000000000);
     },
   );
 

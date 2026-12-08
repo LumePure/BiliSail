@@ -68,11 +68,23 @@ void main() {
     () async {
       transport.handler = (uri) {
         expect(uri.queryParameters['order_type'], 'attention');
-        return {'total': 0, 'list': []};
+        return {
+          'total': 2,
+          'list': [
+            {'mid': '9', 'uname': '用户', 'sign': '签名', 'mtime': 1710000000},
+            {'mid': '10', 'uname': '用户 2', 'mtime': 0},
+          ],
+        };
       };
-      await ProfileClient(
+      final result = await ProfileClient(
         api,
       ).loadRelations('7', followers: false, page: 1, orderType: 'attention');
+      expect(
+        result.items.first.followedAt?.millisecondsSinceEpoch,
+        1710000000000,
+      );
+      expect(result.items.first.subtitle, '签名');
+      expect(result.items.last.followedAt, isNull);
     },
   );
 

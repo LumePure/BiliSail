@@ -37,14 +37,23 @@ func (s *Service) Discovery(ctx context.Context, p sourceapi.Principal, scope pr
 func discoveryHints(s accountSnapshot) DiscoveryHints {
 	h := DiscoveryHints{Keywords: []string{}, Related: []string{}, Explore: []string{}, Avoid: []string{}, UseRanking: true}
 	ranked := slices.Clone(s.view.Interests)
-	sort.SliceStable(ranked, func(i, j int) bool { return ranked[i].Weight > ranked[j].Weight })
+	sort.SliceStable(ranked, func(i, j int) bool {
+		a, b := ranked[i], ranked[j]
+		if a.Manual != b.Manual {
+			return a.Manual
+		}
+		if a.Inferred != b.Inferred {
+			return a.Inferred
+		}
+		return a.Weight > b.Weight
+	})
 	excluded := make(map[string]bool)
 	for _, topic := range ranked {
 		if topic.Manual && topic.Polarity == "avoid" {
 			excluded[topic.Name] = true
 			h.Avoid = append(h.Avoid, topic.Name)
 		}
-		if topic.Polarity == "prefer" && topic.State != "archived" && len(h.Keywords) < 8 {
+		if !topic.LocalOnly && topic.Polarity == "prefer" && topic.State != "archived" && len(h.Keywords) < 8 {
 			h.Keywords = append(h.Keywords, topic.Name)
 		}
 	}

@@ -33,6 +33,7 @@ type contentMetadata struct {
 	RetractedAction       string   `json:"retractedAction"`
 	LegacyRetractedAction string   `json:"retracted_action"`
 	WatchSeconds          float64  `json:"watchSeconds"`
+	SourceHistory         bool     `json:"sourceHistory"`
 	VideoDurationSeconds  float64  `json:"videoDurationSeconds"`
 	AuthorName            string   `json:"authorName"`
 	ValidUntilMs          *int64   `json:"validUntilMs"`
@@ -61,6 +62,7 @@ func metadata(raw json.RawMessage) contentMetadata {
 		{"feedbackType", &m.FeedbackType}, {"retractedAction", &m.RetractedAction},
 		{"feedback_type", &m.LegacyFeedbackType}, {"retracted_action", &m.LegacyRetractedAction},
 		{"watchSeconds", &m.WatchSeconds}, {"videoDurationSeconds", &m.VideoDurationSeconds},
+		{"sourceHistory", &m.SourceHistory},
 		{"validUntilMs", &m.ValidUntilMs}, {"temporalState", &m.TemporalState},
 		{"temporalClass", &m.TemporalClass}, {"temporalScope", &m.TemporalScope},
 		{"temporalConfidence", &m.TemporalConfidence}, {"temporalNextReviewAtMs", &m.TemporalNextReviewMs},

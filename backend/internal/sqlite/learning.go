@@ -42,6 +42,33 @@ func (s *Store) SourceCandidate(ctx context.Context, scope profile.Scope, id str
 	return c, err
 }
 
+// BilibiliFollowing lists dated records from the account's follow inventory.
+// Their timestamps describe when the follow started, not when it was imported.
+func (s *Store) BilibiliFollowing(ctx context.Context, scope profile.Scope, includePrivate bool) ([]sourceapi.Candidate, error) {
+	rows, err := s.db.QueryContext(ctx, `
+ SELECT title, description, metadata_json FROM candidates
+ WHERE principal_id=? AND source_id='bilibili' AND account_id=? AND kind='creator'
+   AND json_type(metadata_json, '$.followedAtMs') = 'integer'
+   AND (? OR visibility = 'public')
+ ORDER BY json_extract(metadata_json, '$.followedAtMs') DESC, candidate_id
+ LIMIT 50`, scope.Principal, scope.Account, includePrivate)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []sourceapi.Candidate
+	for rows.Next() {
+		var item sourceapi.Candidate
+		var raw string
+		if err := rows.Scan(&item.Title, &item.Description, &raw); err != nil {
+			return nil, err
+		}
+		item.Metadata = json.RawMessage(raw)
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
 func (t learningTx) LoadProfile(ctx context.Context, s profile.Scope) (profile.State, int64, error) {
 	var state profile.State
 	var cursor int64

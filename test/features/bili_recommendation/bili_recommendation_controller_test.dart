@@ -45,7 +45,25 @@ void main() {
       expect(repository.historyEvents, [
         'history-BV1xx411c7mD-1730000000123',
         'history-BV1qq411c7mD-1730000000123',
+        'favorite-BV1aa411c7mD-1710000000000',
+        'favorite-BV1cc411c7mD-1720000000000',
+        'favorite-BV1aa411c7mD-1720000000000',
       ]);
+      expect(repository.sourceEvents[1].metadata, {
+        'action': 'watch',
+        'platformItemId': 'BV1qq411c7mD',
+        'watchSeconds': 5,
+        'videoDurationSeconds': 60,
+        'sourceHistory': true,
+      });
+      final favorite = repository.sourceEvents[2];
+      expect(favorite.occurredAtMs, 1710000000000);
+      expect(favorite.toEventInput(), containsPair('eventType', 'interaction'));
+      expect(favorite.metadata, {
+        'action': 'favorite',
+        'platformItemId': 'BV1aa411c7mD',
+        'snapshot': true,
+      });
       expect(
         repository.ingested.where((id) => id == 'BV1aa411c7mD'),
         hasLength(1),
@@ -298,7 +316,10 @@ void main() {
   return (container, repository);
 }
 
-WatchHistoryEntry _watch(String bvid) => WatchHistoryEntry(
+WatchHistoryEntry _watch(
+  String bvid, {
+  Duration position = const Duration(seconds: 50),
+}) => WatchHistoryEntry(
   video: VideoSummary(
     id: VideoId(bvid),
     title: bvid,
@@ -312,7 +333,7 @@ WatchHistoryEntry _watch(String bvid) => WatchHistoryEntry(
     title: '',
     duration: Duration(minutes: 1),
   ),
-  position: const Duration(seconds: 50),
+  position: position,
   watchedAt: DateTime.fromMillisecondsSinceEpoch(1730000000123),
 );
 
@@ -342,15 +363,22 @@ final class _PagedHistory implements LibraryRepository {
     }
     if (pending != null) return pending!.future;
     return WatchHistoryPage(
-      [_watch('BV1qq411c7mD')],
+      [_watch('BV1qq411c7mD', position: const Duration(seconds: 5))],
       hasMore: repeat,
       nextCursor: repeat ? 'next' : null,
     );
   }
 }
 
-HomeEntry _favorite(String bvid) =>
-    HomeEntry(id: bvid, title: bvid, kind: HomeEntryKind.video, bvid: bvid);
+HomeEntry _favorite(String bvid, {int? savedAtMs}) => HomeEntry(
+  id: bvid,
+  title: bvid,
+  kind: HomeEntryKind.video,
+  bvid: bvid,
+  favoritedAt: savedAtMs == null
+      ? null
+      : DateTime.fromMillisecondsSinceEpoch(savedAtMs, isUtc: true),
+);
 
 final class _PagedFavorites implements HomeRepository {
   final pages = <(String, String?, int, String?)>[];
@@ -368,7 +396,12 @@ final class _PagedFavorites implements HomeRepository {
     pages.add((query.section, query.folderId, page, cursor));
     if (query.section == '默认收藏夹') {
       return HomePage(
-        [_favorite(page == 1 ? 'BV1aa411c7mD' : 'BV1bb411c7mD')],
+        [
+          if (page == 1)
+            _favorite('BV1aa411c7mD', savedAtMs: 1710000000000)
+          else
+            _favorite('BV1bb411c7mD'),
+        ],
         hasMore: page == 1,
         nextCursor: '42',
       );
@@ -381,7 +414,12 @@ final class _PagedFavorites implements HomeRepository {
       );
     }
     return HomePage([
-      _favorite(page == 1 ? 'BV1aa411c7mD' : 'BV1cc411c7mD'),
+      if (page == 1)
+        _favorite('BV1aa411c7mD', savedAtMs: 1710000000000)
+      else ...[
+        _favorite('BV1cc411c7mD', savedAtMs: 1720000000000),
+        _favorite('BV1aa411c7mD', savedAtMs: 1720000000000),
+      ],
     ], hasMore: page == 1);
   }
 }
@@ -527,7 +565,9 @@ final class _RecommendationRepository implements BiliRecommendationRepository {
   final feedback = <String>[];
   final opens = <int>[];
   final ingested = <String>[];
-  final historyEvents = <String>[];
+  final sourceEvents = <BiliSailBehaviorEvent>[];
+  List<String> get historyEvents =>
+      sourceEvents.map((item) => item.platformEventId).toList();
 
   @override
   Future<BiliRecommendationPage> createRun({
@@ -560,7 +600,7 @@ final class _RecommendationRepository implements BiliRecommendationRepository {
     required BiliSailAccount account,
     required List<BiliSailBehaviorEvent> events,
     required RequestCancellation cancellation,
-  }) async => historyEvents.addAll(events.map((item) => item.platformEventId));
+  }) async => sourceEvents.addAll(events);
 
   @override
   Future<BiliDiscoveryHints> loadDiscoveryHints({

@@ -59,7 +59,7 @@ void main() {
     expect(transport.uris, hasLength(2));
   });
 
-  test('favorite candidates retain the video intro', () async {
+  test('favorite candidates retain the video intro and save time', () async {
     final adapter = BiliSailDataAdapter(
       account: BiliSailAccount.fromVerifiedMid('7'),
       favoritesRepository: repository,
@@ -73,8 +73,10 @@ void main() {
     final items = result.items;
     expect(items.first.toCandidateInput()['description'], '视频简介');
     expect(items.first.toCandidateInput()['publishedAtMs'], 1700000000000);
+    expect(items.first.favoritedAtMs, 1710000000000);
     expect(items.first.metadata, isNot(contains('categoryName')));
     expect(items[1].toCandidateInput(), isNot(contains('description')));
+    expect(items[1].favoritedAtMs, isNull);
     expect(transport.uris.single.path, '/x/v3/fav/resource/list');
   });
 
@@ -232,7 +234,12 @@ final class _Transport implements ApiTransport {
           'bvid': 'BV${n.toString().padLeft(10, '0')}',
           'title': '视频 $n',
           'owner': {'mid': 7, 'name': 'UP'},
-          if (n == 0) ...{'intro': '视频简介', 'pubtime': 1700000000},
+          if (n == 0) ...{
+            'intro': '视频简介',
+            'pubtime': 1700000000,
+            'fav_time': 1710000000,
+          },
+          if (n == 1) 'fav_time': 0,
         },
     ];
     final data = uri.path == '/x/v2/history/toview'

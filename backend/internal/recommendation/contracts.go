@@ -126,8 +126,10 @@ type InferenceRequest struct {
 	Evidence []profile.Evidence
 }
 type Inference struct {
-	Layers      profile.Edit
-	EvidenceIDs map[string][]string // keyed by layer: core, values, roles, surface, preferences
+	Layers         profile.Edit
+	EvidenceIDs    map[string][]string // keyed by layer: core, values, roles, surface, preferences
+	Interests      []profile.InferredInterest
+	InterestsLocal bool
 }
 type ProbeInferenceRequest struct {
 	Scope    profile.Scope

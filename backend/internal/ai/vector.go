@@ -164,7 +164,7 @@ func modelProfileText(view profile.View, local bool) string {
 	}
 	var topics []string
 	for _, topic := range view.Interests {
-		if topic.Polarity == "prefer" && topic.State != "archived" && topic.Weight > 0 {
+		if !topic.LocalOnly && topic.Polarity == "prefer" && topic.State != "archived" && topic.Weight > 0 {
 			topics = append(topics, normalizedText(topic.Name))
 		}
 	}

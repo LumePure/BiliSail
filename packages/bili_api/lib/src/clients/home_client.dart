@@ -587,16 +587,18 @@ final class HomeClient {
       );
     }
     // Favorite resources identify the archive with `id`, unlike feed `aid`.
-    return _video({
-      ...m,
-      'aid': m['aid'] ?? m['id'],
-    }, description: _text(m['intro']) ?? '');
+    return _video(
+      {...m, 'aid': m['aid'] ?? m['id']},
+      description: _text(m['intro']) ?? '',
+      favoritedAt: _date(m['fav_time']),
+    );
   }
 
   static ApiHomeEntry _video(
     Object? item, {
     bool allowUnavailable = false,
     String description = '',
+    DateTime? favoritedAt,
   }) {
     final m = _map(item);
     final rawBvid = _text(m['bvid']);
@@ -628,6 +630,7 @@ final class HomeClient {
       playCountText: _display(stat?['view'] ?? stat?['play']),
       danmakuCountText: _display(stat?['danmaku']),
       publishedAt: _date(m['pubtime'] ?? m['pubdate']),
+      favoritedAt: favoritedAt,
       bvid: bvid,
       aid: aid,
       previewCid: _positiveId(m['cid']),
