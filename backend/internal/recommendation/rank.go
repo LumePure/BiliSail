@@ -50,6 +50,7 @@ func metadata(raw json.RawMessage) contentMetadata {
 		{"creator", &m.Creator}, {"durationMs", &m.DurationMs}, {"query", &m.Query},
 		{"authorName", &m.AuthorName}, {"platformItemId", &m.PlatformItemID}, {"action", &m.Action},
 		{"feedbackType", &m.FeedbackType}, {"retractedAction", &m.RetractedAction},
+		{"feedback_type", &m.LegacyFeedbackType}, {"retracted_action", &m.LegacyRetractedAction},
 		{"watchSeconds", &m.WatchSeconds}, {"videoDurationSeconds", &m.VideoDurationSeconds},
 		{"validUntilMs", &m.ValidUntilMs}, {"temporalState", &m.TemporalState},
 		{"temporalClass", &m.TemporalClass}, {"temporalScope", &m.TemporalScope},
