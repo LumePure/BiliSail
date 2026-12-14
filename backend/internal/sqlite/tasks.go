@@ -18,6 +18,22 @@ const (
 )
 
 func (s *Store) EnqueueTask(ctx context.Context, principalID, sourceID, accountID string, input sourceapi.TaskInput, nowMs int64) (sourceapi.Task, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return sourceapi.Task{}, false, err
+	}
+	defer tx.Rollback()
+	task, replayed, err := enqueueTaskTx(ctx, tx, principalID, sourceID, accountID, input, nowMs)
+	if err != nil {
+		return sourceapi.Task{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return sourceapi.Task{}, false, err
+	}
+	return task, replayed, nil
+}
+
+func enqueueTaskTx(ctx context.Context, tx *sql.Tx, principalID, sourceID, accountID string, input sourceapi.TaskInput, nowMs int64) (sourceapi.Task, bool, error) {
 	payload, err := sourceapi.NormalizeJSONObject(input.Payload)
 	if err != nil {
 		return sourceapi.Task{}, false, sourceapi.Error(http.StatusBadRequest, "invalid_payload", "task payload must be a JSON object without credential fields")
@@ -33,11 +49,6 @@ func (s *Store) EnqueueTask(ctx context.Context, principalID, sourceID, accountI
 	if err != nil {
 		return sourceapi.Task{}, false, err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return sourceapi.Task{}, false, err
-	}
-	defer tx.Rollback()
 	if _, err := readAccount(ctx, tx, principalID, sourceID, accountID); err != nil {
 		return sourceapi.Task{}, false, err
 	}
@@ -53,9 +64,6 @@ func (s *Store) EnqueueTask(ctx context.Context, principalID, sourceID, accountI
 		}
 		task, err := scanTask(ctx, tx, principalID, sourceID, accountID, taskID)
 		if err != nil {
-			return sourceapi.Task{}, false, err
-		}
-		if err := tx.Commit(); err != nil {
 			return sourceapi.Task{}, false, err
 		}
 		return task, true, nil
@@ -91,31 +99,32 @@ func (s *Store) EnqueueTask(ctx context.Context, principalID, sourceID, accountI
 	}, nowMs); err != nil {
 		return sourceapi.Task{}, false, err
 	}
-	if err := tx.Commit(); err != nil {
-		return sourceapi.Task{}, false, err
-	}
 	return task, false, nil
 }
 
 func (s *Store) ClaimTask(ctx context.Context, principalID, sourceID, accountID string, leaseDurationMs, nowMs int64) (*sourceapi.TaskLease, error) {
-	return s.claimTask(ctx, principalID, sourceID, accountID, "", "v1", leaseDurationMs, 0, nowMs)
+	return s.claimTask(ctx, principalID, sourceID, accountID, "", "v1", false, leaseDurationMs, 0, nowMs)
+}
+
+func (s *Store) ClaimDiscoveryTask(ctx context.Context, principalID, sourceID, accountID string, leaseDurationMs, nowMs int64) (*sourceapi.TaskLease, error) {
+	return s.claimTask(ctx, principalID, sourceID, accountID, "search", "v1", true, leaseDurationMs, 0, nowMs)
 }
 
 func (s *Store) ClaimExtensionTask(ctx context.Context, principalID, sourceID, accountID, taskType string, leaseDurationMs, nowMs int64) (*sourceapi.TaskLease, error) {
 	if taskType == "" {
 		return nil, sourceapi.Error(http.StatusBadRequest, "invalid_task_type", "extension claim requires a task type")
 	}
-	return s.claimTask(ctx, principalID, sourceID, accountID, taskType, "extension", leaseDurationMs, 0, nowMs)
+	return s.claimTask(ctx, principalID, sourceID, accountID, taskType, "extension", false, leaseDurationMs, 0, nowMs)
 }
 
 func (s *Store) ClaimExtensionTaskForSession(ctx context.Context, principalID, sourceID, accountID, taskType string, leaseDurationMs, sessionEpoch, nowMs int64) (*sourceapi.TaskLease, error) {
 	if taskType == "" || sessionEpoch <= 0 {
 		return nil, sourceapi.Error(http.StatusBadRequest, "invalid_session_epoch", "extension claim requires a task type and positive session epoch")
 	}
-	return s.claimTask(ctx, principalID, sourceID, accountID, taskType, "extension", leaseDurationMs, sessionEpoch, nowMs)
+	return s.claimTask(ctx, principalID, sourceID, accountID, taskType, "extension", false, leaseDurationMs, sessionEpoch, nowMs)
 }
 
-func (s *Store) claimTask(ctx context.Context, principalID, sourceID, accountID, taskType, transport string, leaseDurationMs, sessionEpoch, nowMs int64) (*sourceapi.TaskLease, error) {
+func (s *Store) claimTask(ctx context.Context, principalID, sourceID, accountID, taskType, transport string, discoveryOnly bool, leaseDurationMs, sessionEpoch, nowMs int64) (*sourceapi.TaskLease, error) {
 	if leaseDurationMs < minLeaseDurationMs || leaseDurationMs > maxLeaseDurationMs {
 		return nil, sourceapi.Error(http.StatusBadRequest, "invalid_lease_duration", "leaseDurationMs must be between 1000 and 300000")
 	}
@@ -141,8 +150,9 @@ func (s *Store) claimTask(ctx context.Context, principalID, sourceID, accountID,
 		WHERE principal_id = ? AND source_id = ? AND account_id = ?
 			AND status = 'queued' AND available_at_ms <= ?
 			AND (? = '' OR task_type = ?)
+			AND (? = 0 OR json_extract(payload_json, '$.pipeline') = 1)
 		ORDER BY available_at_ms, created_at_ms, task_id LIMIT 1`,
-		principalID, sourceID, accountID, nowMs, taskType, taskType).Scan(&taskID)
+		principalID, sourceID, accountID, nowMs, taskType, taskType, boolInt(discoveryOnly)).Scan(&taskID)
 	if err == sql.ErrNoRows {
 		if err := tx.Commit(); err != nil {
 			return nil, err
@@ -437,6 +447,14 @@ func (s *Store) IngestExtensionPartialCandidates(ctx context.Context, principalI
 	if err := checkCapability(ctx, tx, sourceID, "candidate_types_json", batch.Items, func(item sourceapi.CandidateInput) string { return item.Kind }); err != nil {
 		return sourceapi.BatchReceipt{}, err
 	}
+	task, err := scanTask(ctx, tx, principalID, sourceID, accountID, taskID)
+	if err != nil {
+		return sourceapi.BatchReceipt{}, err
+	}
+	batch.Items, err = discoveryTaskCandidates(task, batch.Items)
+	if err != nil {
+		return sourceapi.BatchReceipt{}, err
+	}
 	receipt, err := upsertCandidatesTx(ctx, tx, principalID, sourceID, accountID, batch.Items, nowMs)
 	if err != nil {
 		return sourceapi.BatchReceipt{}, err
@@ -619,7 +637,11 @@ func (s *Store) recordTaskResult(ctx context.Context, principalID, sourceID, acc
 		if err := checkCapability(ctx, tx, sourceID, "candidate_types_json", candidates.Items, func(item sourceapi.CandidateInput) string { return item.Kind }); err != nil {
 			return sourceapi.TaskResultReceipt{}, err
 		}
-		candidateReceipt, err := upsertCandidatesTx(ctx, tx, principalID, sourceID, accountID, candidates.Items, nowMs)
+		attributed, err := discoveryTaskCandidates(task, candidates.Items)
+		if err != nil {
+			return sourceapi.TaskResultReceipt{}, err
+		}
+		candidateReceipt, err := upsertCandidatesTx(ctx, tx, principalID, sourceID, accountID, attributed, nowMs)
 		if err != nil {
 			return sourceapi.TaskResultReceipt{}, err
 		}

@@ -76,6 +76,7 @@ import '../features/feed/data/api_feed_repository.dart';
 import '../features/feed/data/app_recommendation_identity_store.dart';
 import '../features/feed/application/app_recommendation_identity.dart';
 import '../features/bili_recommendation/application/bili_recommendation_controller.dart';
+import '../features/bili_recommendation/application/bili_discovery_worker.dart';
 import '../features/bili_recommendation/data/go_bili_recommendation_repository.dart';
 import '../features/bili_recommendation/application/bili_ai_repository.dart';
 import '../features/bili_recommendation/data/go_bili_ai_repository.dart';
@@ -967,7 +968,14 @@ class AppDependencies {
         ),
         playbackManagerProvider.overrideWithValue(playback),
       ],
-      child: child,
+      child: Platform.isWindows || Platform.isMacOS || Platform.isLinux
+          ? Consumer(
+              builder: (context, ref, _) {
+                ref.watch(biliDiscoveryWorkerProvider);
+                return child;
+              },
+            )
+          : child,
     );
   }
 

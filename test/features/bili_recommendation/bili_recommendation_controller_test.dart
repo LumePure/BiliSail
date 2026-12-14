@@ -12,10 +12,59 @@ import 'package:bilisail/features/feed/domain/feed_repository.dart';
 import 'package:bilisail/features/feed/domain/home_repository.dart';
 import 'package:bilisail/features/library/domain/library_repository.dart';
 import 'package:bilisail/features/profile/domain/profile_repository.dart';
+import 'package:bilisail/features/search/domain/search_repository.dart';
+import 'package:bilisail/features/search/domain/search_result.dart';
+import 'package:bilisail/features/video/domain/video_extras_repository.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('ready backend pool opens without repeating native discovery', () async {
+    final session = _SessionPort();
+    final repository = _RecommendationRepository(
+      Completer<BiliRecommendationPage>()..complete(
+        BiliRecommendationPage(
+          runId: 'prepared',
+          items: [
+            BiliRecommendationItem(
+              rank: 1,
+              candidateId: 'bilibili:BV1xx411c7mD',
+              platformItemId: 'BV1xx411c7mD',
+              kind: 'video',
+              title: 'prepared content',
+              url: 'https://www.bilibili.com/video/BV1xx411c7mD',
+              metadata: const {},
+              reasonCodes: const [],
+              feedback: '',
+              expression: '结合具体步骤学习。',
+            ),
+          ],
+        ),
+      ),
+      hints: const BiliDiscoveryHints(poolAvailable: 1),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        verifiedBiliMidProvider.overrideWithValue('42'),
+        biliRecommendationRepositoryProvider.overrideWithValue(repository),
+        biliRecommendationSessionProvider.overrideWithValue(session),
+        biliSailDataAdapterFactoryProvider.overrideWithValue(
+          (_) => throw StateError('Ready content should use the Go pool.'),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    addTearDown(session.close);
+    await container
+        .read(biliRecommendationControllerProvider.notifier)
+        .createRun();
+    expect(
+      container.read(biliRecommendationControllerProvider).page?.runId,
+      'prepared',
+    );
+    expect(repository.submitted, isEmpty);
+  });
+
   test(
     'sync walks all source pages and saves a video in two folders only once',
     () async {
@@ -166,11 +215,78 @@ void main() {
         'BV1xx411c7mD',
         'BV1qq411c7mD',
       ]);
+      expect(
+        repository.submitted.map((item) => item.metadata['discoveryStrategy']),
+        ['feed', 'trending'],
+      );
       final state = container.read(biliRecommendationControllerProvider);
       expect(state.page?.runId, 'run');
       expect(state.discoveryMessage, contains('热门暂不可用'));
     },
   );
+
+  for (final exploration in ['woodwork', 'origami']) {
+    test(
+      'discovery attributes candidates and deduplicates $exploration',
+      () async {
+        final session = _SessionPort();
+        final feed = _FeedRepository();
+        final search = _DiscoverySearch();
+        final repository = _RecommendationRepository(
+          Completer<BiliRecommendationPage>()
+            ..complete(BiliRecommendationPage(runId: 'run', items: const [])),
+          hints: BiliDiscoveryHints(
+            keywords: const ['woodwork'],
+            explore: [exploration],
+            relatedCandidateIds: const ['bilibili:BV1xx411c7mD'],
+            useRanking: true,
+          ),
+        );
+        final container = ProviderContainer(
+          overrides: [
+            verifiedBiliMidProvider.overrideWithValue('42'),
+            biliRecommendationRepositoryProvider.overrideWithValue(repository),
+            biliRecommendationSessionProvider.overrideWithValue(session),
+            biliSailDataAdapterFactoryProvider.overrideWithValue(
+              (account) => BiliSailDataAdapter(
+                account: account,
+                feed: feed,
+                rankingRepository: feed,
+                searchRepository: search,
+                videoExtras: _DiscoveryRelatedVideos(),
+                currentSessionScope: () => session.accountScope,
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+        addTearDown(session.close);
+
+        await container
+            .read(biliRecommendationControllerProvider.notifier)
+            .createRun();
+
+        expect(search.queries, [
+          'woodwork',
+          if (exploration == 'origami') 'origami',
+        ]);
+        expect(
+          {
+            for (final item in repository.submitted)
+              item.platformItemId: item.metadata['discoveryStrategy'],
+          },
+          {
+            'BV1xx411c7mD': 'feed',
+            'BV1qq411c7mD': 'trending',
+            'BV1pp411c7mD': 'trending',
+            'BV1ww411c7mD': 'search',
+            'BV1rr411c7mD': 'related_chain',
+            if (exploration == 'origami') 'BV1ee411c7mD': 'explore',
+          },
+        );
+      },
+    );
+  }
 
   test('opening a liked video preserves its feedback and a second like withdraws it', () async {
     final session = _SessionPort();
@@ -526,7 +642,7 @@ final class _FeedRepository implements FeedRepository, RankingFeedRepository {
     if (popularFails) {
       throw const AppFailure(AppFailureKind.network, 'popular unavailable');
     }
-    return const PageResult(items: [], hasMore: false);
+    return PageResult(items: [_discoveryVideo('BV1pp411c7mD')], hasMore: false);
   }
 
   @override
@@ -550,6 +666,65 @@ final class _FeedRepository implements FeedRepository, RankingFeedRepository {
     ],
     hasMore: false,
   );
+}
+
+VideoSummary _discoveryVideo(String id) => VideoSummary(
+  id: VideoId(id),
+  title: id,
+  coverUrl: '',
+  author: 'UP',
+  duration: Duration.zero,
+);
+
+final class _DiscoverySearch implements SearchRepository {
+  final queries = <String>[];
+
+  @override
+  Future<SearchPage> search({
+    required String query,
+    required int page,
+    required SearchCategory category,
+    required SearchOrder order,
+    required SearchDuration duration,
+    required SearchUserType userType,
+    SearchVideoZone videoZone = SearchVideoZone.any,
+    SearchArticleZone articleZone = SearchArticleZone.any,
+    SearchPublicationRange? publicationRange,
+    required RequestCancellation cancellation,
+  }) async {
+    queries.add(query);
+    return SearchPage(
+      items: [
+        SearchVideoEntry(_discoveryVideo('BV1ww411c7mD')),
+        if (query == 'origami') ...[
+          SearchVideoEntry(_discoveryVideo('BV1rr411c7mD')),
+          SearchVideoEntry(_discoveryVideo('BV1ee411c7mD')),
+        ],
+      ],
+      hasMore: false,
+    );
+  }
+}
+
+final class _DiscoveryRelatedVideos implements VideoExtrasRepository {
+  @override
+  Future<List<VideoSummary>> loadRelated(
+    VideoId id, {
+    required RequestCancellation cancellation,
+  }) async => [_discoveryVideo('BV1rr411c7mD')];
+
+  @override
+  Future<List<String>> loadTags(
+    VideoId id, {
+    required RequestCancellation cancellation,
+  }) => throw UnimplementedError();
+
+  @override
+  Future<VideoCommentsPage> loadComments(
+    VideoId id, {
+    required int page,
+    required RequestCancellation cancellation,
+  }) => throw UnimplementedError();
 }
 
 final class _RecommendationRepository implements BiliRecommendationRepository {
@@ -593,7 +768,17 @@ final class _RecommendationRepository implements BiliRecommendationRepository {
     required BiliSailAccount account,
     required List<BiliSailSourceCandidate> candidates,
     required RequestCancellation cancellation,
-  }) async => ingested.addAll(candidates.map((item) => item.platformItemId));
+  }) async {
+    expect(
+      candidates,
+      everyElement(
+        predicate<BiliSailSourceCandidate>(
+          (candidate) => !candidate.metadata.containsKey('discoveryStrategy'),
+        ),
+      ),
+    );
+    ingested.addAll(candidates.map((item) => item.platformItemId));
+  }
 
   @override
   Future<void> recordSourceEvents({

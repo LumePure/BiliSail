@@ -4,14 +4,16 @@ Go 后端在本机运行模型客户端；Flutter 负责安全存储模型凭据
 
 所有接口继承 [推荐与账号画像 API v1](recommendation-v1.md) 的应用 Bearer、推荐和画像权限、JSON envelope 与 `Cache-Control: no-store`。应用级配置和状态查询无需绑定 B 站账号；账号下的搜索、向量、对话、画像和推荐同时校验主体、来源权限与账号归属。错误使用 `{apiVersion,error:{code,message}}`，不会回传服务商响应正文。
 
-## 配置 Chat 与 Embedding
+## 配置模型与推荐导演
 
 | 方法与路径 | 请求与响应 `data` |
 | --- | --- |
-| `GET /api/v1/ai/config` | 返回 `{chat:{configured,baseUrl,model,keyConfigured},embedding:{configured,baseUrl,model,keyConfigured,dimensions}}`；密钥永不回传。 |
-| `PUT /api/v1/ai/config` | `{chat:{baseUrl,model,apiKey},embedding:{baseUrl,model,apiKey,dimensions?}}` 完整替换两个角色。空 `baseUrl` 关闭该角色；已启用角色必须有 `baseUrl` 和 `model`。本机 Ollama 等端点可留空密钥。返回脱敏后的配置状态；仅保存设置前由客户端写入系统安全存储。 |
+| `GET /api/v1/ai/config` | 返回 `{chat:{configured,baseUrl,model,keyConfigured},embedding:{configured,baseUrl,model,keyConfigured,dimensions},director:{mode,strategy}}`。 |
+| `PUT /api/v1/ai/config` | `{chat:{baseUrl,model,apiKey},embedding:{baseUrl,model,apiKey,dimensions?},director?:{mode,strategy}}` 完整替换配置并返回脱敏状态。空 `baseUrl` 关闭该角色。已启用角色必须有 `baseUrl` 和 `model`。本机 Ollama 等端点可留空密钥。 |
 | `POST /api/v1/ai/config/test` | `{role:"chat"|"embedding",baseUrl,model,apiKey,dimensions?}` 发出一次请求验证该角色，不保存配置；返回 `{ok:true,model,latencyMs}`。 |
 | `GET /api/v1/ai/status` | 返回 `{chat:{configured,model,errorCode?},embedding:{configured,model,errorCode?}}`。`configured` 表示已设置地址与模型；用配置测试确认凭据与模型可用。 |
+
+推荐导演默认 `mode: "off"`、`strategy: "agent_jev"`，与聊天模型配置独立。当前可显式选择 `strategy: "agent_only"`，搭配 `mode: "shadow"` 记录重排提议，或 `mode: "enforce"` 应用重排。两种模式均需要已配置的 Chat 模型。配置缺少 Chat 返回 `400 director_chat_required`，选择尚需接入 Jev 的策略返回 `400 director_jev_required`。
 
 配置为应用级，不跟随 B 站 UID 切换。Embedding 维度可在首次成功向量化时自动识别；显式指定时以配置值校验后续向量。更换模型/端点会改变向量 fingerprint，旧向量不会混入新模型检索。配置仅保存在 Go 进程内存；客户端在保存密钥前先写系统安全存储，并在服务每次启动后用 `PUT` 恢复。配置响应只含 `keyConfigured`，不能用它取回密钥。
 
@@ -33,7 +35,7 @@ Chat 与 Embedding 分别按各自地址确定可用数据。受回环限制的�
 
 候选更新后由 fingerprint 标成待向量化。后台每页读取 100 条，每次最多向量化并存入 SQLite 16 条，不限制账号的候选总数。搜索遍历账号的一份 SQLite 读快照，只在内存保留请求的前 N 条；候选更新导致向量未齐时，不返回部分结果。语义搜索启动或续上构建并返回 HTTP `202` `{state:"indexing",jobId,indexed,total,pending}` 后，读取 `GET /embeddings:reindex` 得知进度，完成后重试原查询。构建失败时，检查设置后用 POST 重试；GET 只读。缺少配置返回 `503 embedding_not_configured`，格式或维度不一致返回 `502 embedding_invalid_vector`。
 
-推荐轮次在索引未覆盖时先按基础信号排序，并返回 `semanticStatus` 和 `embeddingCoverage`。向量齐全后，该轮分别计算画像偏好与候选的相似度和避雷主题的匹配度，再更新排序分值，带有非零语义分的条目返回 `semantic_similarity`。配置 Chat 后，模型继续重排已过滤的前 40 条。反馈写入证据账本，后续推荐使用更新后的画像；完整模型画像由用户主动重建。
+推荐轮次在索引未覆盖时先按基础信号排序，并返回 `semanticStatus` 和 `embeddingCoverage`。向量齐全后，该轮分别计算画像偏好与候选的相似度和避雷主题的匹配度，再更新排序分值，带有非零语义分的条目返回 `semantic_similarity`。导演启用后，模型为已过滤的前 40 条生成重排提议。反馈写入证据账本，后续推荐使用更新后的画像；完整模型画像由用户主动重建。
 
 ## 个性化对话
 

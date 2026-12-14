@@ -12,27 +12,20 @@ import (
 // DiscoveryHints are inputs for a source-owned discoverer, not search results
 // or authorization to execute a task on the user's platform account.
 type DiscoveryHints struct {
-	Keywords   []string `json:"keywords"`
-	Related    []string `json:"relatedCandidateIds"`
-	Explore    []string `json:"explore"`
-	Avoid      []string `json:"avoid"`
-	UseRanking bool     `json:"useRanking"`
+	Keywords         []string `json:"keywords"`
+	Related          []string `json:"relatedCandidateIds"`
+	Explore          []string `json:"explore"`
+	Avoid            []string `json:"avoid"`
+	UseRanking       bool     `json:"useRanking"`
+	KeywordState     string   `json:"keywordState,omitempty"`
+	KeywordErrorCode string   `json:"keywordErrorCode,omitempty"`
+	PendingKeywords  int      `json:"pendingKeywords"`
+	PendingExplore   int      `json:"pendingExplore"`
+	PoolAvailable    int      `json:"poolAvailable"`
 }
 
 func (s *Service) Discovery(ctx context.Context, p sourceapi.Principal, scope profile.Scope) (DiscoveryHints, error) {
-	if err := s.prepare(ctx, p, scope); err != nil {
-		return DiscoveryHints{}, err
-	}
-	var hints DiscoveryHints
-	err := s.store.LearningTx(ctx, func(tx Tx) error {
-		snapshot, err := readSnapshot(ctx, tx, scope, s.now().UnixMilli())
-		if err != nil {
-			return err
-		}
-		hints = discoveryHints(snapshot)
-		return nil
-	})
-	return hints, err
+	return s.keywordDiscovery(ctx, p, scope, 0)
 }
 func discoveryHints(s accountSnapshot) DiscoveryHints {
 	h := DiscoveryHints{Keywords: []string{}, Related: []string{}, Explore: []string{}, Avoid: []string{}, UseRanking: true}

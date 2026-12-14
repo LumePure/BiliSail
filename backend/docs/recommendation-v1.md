@@ -4,6 +4,8 @@
 
 模型配置、候选向量化、语义搜索和流式聊天见 [AI 与语义 API](ai-v1.md)。
 
+关键词、后台内容池与反馈学习的整链验证见[推荐闭环](../../docs/validation/bilisail-discovery-feedback-pipeline.md)。
+
 先用[来源 API](source-api-v1.md)登记来源、绑定账号，再提交候选和行为。推荐服务读取同一份 SQLite。它不登录站点、不主动抓取，也不执行站内写入。接口沿用 v1 的 Bearer、毫秒时间和 `{apiVersion,data}`／`{apiVersion,error}`，有请求体的接口只接收一个 JSON 对象，最大 1 MiB。
 
 ## 接进 Go 服务
@@ -29,7 +31,7 @@ for pattern, handler := range recommendationapi.Routes(svc, authenticator) {
 
 | 方法与路径 | 请求与响应 `data` |
 | --- | --- |
-| `POST R` | `{mode?, accounts?, idempotencyKey?}` → 201 轮次。默认 `ranked`，惊喜队列用 `surprise`。重放原请求键返回同轮次及 `replayed:true`。 |
+| `POST R` | `{mode?, accounts?, idempotencyKey?, discovery?}` → 201 轮次。默认 `ranked`，惊喜队列用 `surprise`。重放原请求键返回同轮次及 `replayed:true`。 |
 | `GET R/{run}?cursor=&limit=20` | `{items,nextCursor?}`。游标原样回传；省略表示从第一位开始。 |
 | `POST R/{run}/impressions` | `{ranks:[1,4]}` → `{ok:true}`。只提交真正可见的条目；重复确认保留首次曝光时间，无效 rank 使整批回滚。 |
 | `PUT R/{run}/feedback/{rank}` | `{kind:"click"}` → `{ok:true}`。支持 `click`、`like`、`dislike`、`hide`；同一条目保存一个当前反馈，覆盖会撤回上一条反馈证据。 |
@@ -41,6 +43,9 @@ for pattern, handler := range recommendationapi.Routes(svc, authenticator) {
 
 ### 排序与隔离
 
+- 哔帆推荐传 `discovery:true`，只消费带 `metadata.discoveryStrategy` 的候选。取值为 `feed`、`trending`、`hot`、`search`、`related_chain`、`explore`、`channel`、`creator`。省略该选项继续使用原候选库存。重试同一轮次须保留该选项。
+- 配置聊天模型后，发现模式每账号一次最多评估 90 条新候选，每批最多 30 条。普通候选分数至少 0.60，`explore` 至少 0.58。SQLite 按来源账号保存评分和准入所需字段。模型、相关画像或候选内容变化时重评。缺失结果只请求未返回的条目，重试耗尽返回 `evaluation_response_missing`。候选评估与推荐导演分别运行。
+- 远程模型只收到公开候选文本和按权限裁剪的画像摘要。发现模式的模型评分、粗分类、风格和系列可从条目的 `discovery` 字段读取。评估诊断保存在本地，页面仍使用现有推荐理由。没有配置聊天模型时，用本地规则筛选发现候选。
 - 不指定 `accounts` 时只使用路径账号。数组中的 `{sourceId,accountId}` 用于显式加入其他来源账号，一轮最多八个来源且每个来源只选一个账号。同名别名不合并；每条内容只用所属账号的画像和行为，反馈也回写该账号。候选即便标为 `public` 也不会跨账号读取。
 - 每个账号按来源游标遍历全部候选并保留基础分最高的 400 条进入候选池，轮次保留最多 200 条。基础分考虑兴趣、时效、作者和时长偏好；随后应用已启用信号并打散相邻同主题／来源。分数相同时按完整候选 ID 排序。惊喜队列要求有未覆盖主题且无避雷信号，开放度 0 停用；普通轮次每第五位给满足条件的惊喜候选加分。
 - 创建轮次时，所有账号共用 16 MiB 的候选快照预算，按进入排序池的候选累计元数据和所有字符串字段的字节数。超出预算立即返回 `413 candidate_snapshot_too_large`；不调用排序提供方，不截断成部分结果，也不保存轮次。可减少本轮账号，或精简来源提交的候选数据后重试。
@@ -54,6 +59,8 @@ for pattern, handler := range recommendationapi.Routes(svc, authenticator) {
 | --- | --- |
 | `GET /profile` | 五层视图 `core/values/interests/roles/surface`，另含偏好、觉察、洞察、探针、证据引用和 `sourceCursor`。 |
 | `GET /profile/discovery` | 供来源生产者使用的 `keywords`、`relatedCandidateIds`、`explore`、`avoid` 和 `useRanking`。这是补池输入，不等于已发出任务。 |
+| `GET /profile/pipeline` | 当前账号的后台状态、可展示库存 `available`、目标 `target`、待执行搜索数 `queued` 和安全错误码。 |
+| `POST /profile/refresh` | `{}` 执行一次后台内容池准备，生成文案并按缺口派发来源搜索任务，返回后台状态。 |
 | `PATCH /profile` | 编辑 `core`、`values`、`roles`、`surface`、`preferences`；提交某层即替换该层手动值，省略则不改。 |
 | `PUT /profile/corrections` | `{topic,polarity}`。取值 `prefer`、`avoid`、`neutral`（明确否定推断）或空字符串（释放手动纠正）。 |
 | `GET /profile/evidence?after=&limit=20` | `{items,nextCursor?}`。引用字段为 `id`；分页用返回的 `nextCursor`，不是 `sourceCursor`。 |
@@ -64,6 +71,10 @@ for pattern, handler := range recommendationapi.Routes(svc, authenticator) {
 | `POST /profile/probes/{probe}` | `{action:"confirm"|"reject"|"defer"|"restore"}` → 更新后的画像。确认是明确用户裁决。 |
 
 证据按事件 ID 和来源序号去重，消费进度与同页证据一起提交。读取画像、生成／续读推荐会消费新增事件；集成方可以借这些入口驱动，不必在每条上报后另启工作线程。证据中的来源动作撤回与推荐条目反馈撤回独立。行为不会定性用户的核心或价值观；有模型推断且引用仍有效时才显示推断层，手动层优先。觉察展示近期主题证据与状态；洞察用 `pending`、`confirmed`、`rejected` 区分弱推断和明确裁决。
+
+配置聊天模型后，后台每 5 秒扫描当前来源账号的新反馈。3 条反馈在 5 秒去抖后触发增量学习，较少反馈按 10 分钟间隔处理。成功结果和学习游标同事务保存。撤回时按仍有效的证据重新投影，手动纠正优先。新兴趣使关键词与候选评估缓存失效，并触发后续补池。
+
+后台内容池目标为 300 条，低于 270 条时补量，常规准备周期为 60 秒。搜索任务沿用来源任务租约。桌面执行器使用 `POST A/tasks:claim` 的 `{leaseDurationMs:120000,discoveryOnly:true}` 领取后台发现任务，原有通用领取不传该字段。已配对浏览器也可执行原搜索任务，两种执行器共享租约。账号切换暂停前一个账号的后台规划。
 
 升级现有 BiliSail Go 数据库后，首次消费该账号时会补放旧来源游标之前的事件，以补齐旧规则漏记的证据。每次调用至多补放十页，每页 100 条，证据和独立补放进度在同一事务提交。返回 `503 source_replay_pending` 时重试同一请求即可继续，服务在补放完成后提供新投影。手动画像、明确纠正、证据手动撤回与推荐轮次反馈都保留。这次迁移的数据来源是同库的 `source_events`。
 

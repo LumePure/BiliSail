@@ -16,10 +16,12 @@ void main() {
     addTearDown(() => server.close(force: true));
     final credentials = _MemoryCredentials(_storedConfig());
     final observed = <String>[];
+    Object? director;
     server.listen((request) async {
       final body = await _requestBody(request);
       observed.add('${request.method} ${request.uri.path}');
       if (request.uri.path == '/api/v1/ai/config' && request.method == 'PUT') {
+        director = body['director'];
         expect(body['chat'], containsPair('apiKey', 'chat-secret-for-test'));
         expect(
           body['embedding'],
@@ -46,6 +48,7 @@ void main() {
       'GET /api/v1/ai/config',
       'GET /api/v1/ai/status',
     ]);
+    expect(director, {'mode': 'off', 'strategy': 'agent_jev'});
     expect(snapshot.configuration.chat.keyConfigured, isTrue);
     expect(snapshot.configuration.embedding.keyConfigured, isTrue);
     expect(snapshot.status.chat.configured, isTrue);
@@ -55,28 +58,36 @@ void main() {
   });
 
   test(
-    'configuration is saved securely before the authenticated runtime update',
+    'saves model keys and the explicit director mode for the next startup',
     () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => server.close(force: true));
       final credentials = _MemoryCredentials();
       String? secureValueAtPut;
+      final sentDirector = <Object?>[];
       server.listen((request) async {
         final body = await _requestBody(request);
         if (request.method == 'PUT' &&
             request.uri.path == '/api/v1/ai/config') {
           secureValueAtPut = await credentials.read();
+          sentDirector.add(body['director']);
           expect(body['chat'], containsPair('apiKey', 'new-chat-key'));
           expect(
             body['embedding'],
             containsPair('apiKey', 'new-embedding-key'),
           );
-          await _respond(request, _configData());
+          await _respond(request, {
+            ..._configData(),
+            'director': body['director'],
+          });
           return;
         }
         if (request.method == 'GET' &&
             request.uri.path == '/api/v1/ai/config') {
-          await _respond(request, _configData());
+          await _respond(request, {
+            ..._configData(),
+            'director': sentDirector.last,
+          });
           return;
         }
         if (request.method == 'GET' &&
@@ -102,6 +113,10 @@ void main() {
             model: 'bge-m3',
             dimensions: 1024,
           ),
+          director: const BiliAiDirectorConfiguration(
+            mode: BiliAiDirectorMode.shadow,
+            strategy: 'agent_only',
+          ),
           chatApiKey: 'new-chat-key',
           embeddingApiKey: 'new-embedding-key',
         ),
@@ -111,8 +126,19 @@ void main() {
       expect(secureValueAtPut, contains('new-chat-key'));
       expect(secureValueAtPut, contains('new-embedding-key'));
       expect(credentials.value, secureValueAtPut);
+      expect(snapshot.configuration.director.mode, BiliAiDirectorMode.shadow);
       expect(snapshot.toString(), isNot(contains('new-chat-key')));
       expect(snapshot.toString(), isNot(contains('new-embedding-key')));
+
+      final restart = GoBiliAiRepository(
+        _client(server),
+        credentials: credentials,
+      );
+      final restored = await restart.initialize();
+      const director = {'mode': 'shadow', 'strategy': 'agent_only'};
+      expect(sentDirector, [director, director]);
+      expect(restored.configuration.director.mode, BiliAiDirectorMode.shadow);
+      expect(restored.configuration.director.strategy, 'agent_only');
     },
   );
 

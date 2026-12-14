@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -35,10 +36,13 @@ var accountPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$`)
 var requestKeyPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$`)
 
 type Service struct {
-	sources Sources
-	store   Store
-	now     func() time.Time
-	config  atomic.Pointer[serviceConfig]
+	sources    Sources
+	store      Store
+	now        func() time.Time
+	config     atomic.Pointer[serviceConfig]
+	background BackgroundRepository
+	poolMu     sync.Mutex
+	refreshMu  sync.Mutex
 }
 
 type serviceConfig struct {
@@ -56,7 +60,7 @@ func New(sources Sources, store Store, o Options) *Service {
 	if o.Features.DirectorStrategy == "" {
 		o.Features.DirectorStrategy = "agent_jev"
 	}
-	service := &Service{sources: sources, store: store, now: o.Now}
+	service := &Service{sources: sources, store: store, now: o.Now, background: o.Background}
 	service.config.Store(&serviceConfig{features: o.Features, providers: o.Providers})
 	return service
 }
@@ -214,8 +218,8 @@ func (s *Service) Start(ctx context.Context, p sourceapi.Principal, scope profil
 		if err != nil || !found {
 			return err
 		}
-		if existing.Mode != input.Mode || !slices.Equal(existing.Accounts, accounts) {
-			return conflict("idempotency_conflict", "this request key was used with different accounts or mode")
+		if existing.Mode != input.Mode || existing.Discovery != input.Discovery || !slices.Equal(existing.Accounts, accounts) {
+			return conflict("idempotency_conflict", "this request key was used with different accounts or options")
 		}
 		existing.Replayed = true
 		replay = existing
@@ -229,6 +233,11 @@ func (s *Service) Start(ctx context.Context, p sourceapi.Principal, scope profil
 	if err := s.checkProviders(config); err != nil {
 		return Run{}, err
 	}
+	if input.Discovery {
+		if err := s.activatePipeline(ctx, scope); err != nil {
+			return Run{}, err
+		}
+	}
 	for _, sc := range scopes {
 		if err := s.syncEvents(ctx, sc); err != nil {
 			return Run{}, err
@@ -239,7 +248,7 @@ func (s *Service) Start(ctx context.Context, p sourceapi.Principal, scope profil
 		return Run{}, err
 	}
 	now := s.now().UnixMilli()
-	run := Run{ID: id, Accounts: accounts, Mode: input.Mode, CreatedAtMs: now, DirectorMode: config.features.DirectorMode, DirectorStrategy: config.features.DirectorStrategy}
+	run := Run{ID: id, Accounts: accounts, Mode: input.Mode, Discovery: input.Discovery, CreatedAtMs: now, DirectorMode: config.features.DirectorMode, DirectorStrategy: config.features.DirectorStrategy}
 	if config.features.Embeddings {
 		run.SemanticStatus = "indexing"
 	} else {
@@ -259,8 +268,14 @@ func (s *Service) Start(ctx context.Context, p sourceapi.Principal, scope profil
 	for _, sc := range scopes {
 		acc := Account{Source: sc.Source, Account: sc.Account}
 		pool := make(entryPool, 0, maxRankPoolPerAccount)
-		_, err := s.walkCandidatePages(ctx, sc, 0, func(candidate sourceapi.Candidate) error {
+		retain := func(candidate sourceapi.Candidate, assessment *DiscoveryAssessment) error {
 			e, ok := score(candidate, acc, snapshots[acc], now)
+			if ok && assessment != nil {
+				e.Discovery = &assessment.DiscoveryMatch
+				e.Score += assessment.Score
+				e.Expression = assessment.Expression
+				e.TopicLabel = assessment.TopicLabel
+			}
 			if !ok || (input.Mode == "surprise" && !surpriseEligible(e, snapshots[acc])) {
 				return nil
 			}
@@ -283,7 +298,23 @@ func (s *Service) Start(ctx context.Context, p sourceapi.Principal, scope profil
 				heap.Push(&pool, e)
 			}
 			return nil
-		})
+		}
+		var err error
+		if input.Discovery {
+			var ready []ExpressionCandidate
+			ready, err = s.readyDiscoveryPool(ctx, sc, snapshots[acc], now)
+			if err == nil && len(ready) > 0 {
+				for _, item := range ready {
+					if err = retain(item.Candidate, &item.Assessment); err != nil {
+						break
+					}
+				}
+			} else if err == nil {
+				err = s.discoveryPool(ctx, sc, snapshots[acc], now, config.providers.Discovery, config.providers.Expressions, retain)
+			}
+		} else {
+			_, err = s.walkCandidatePages(ctx, sc, 0, func(c sourceapi.Candidate) error { return retain(c, nil) })
+		}
 		if err != nil {
 			return Run{}, err
 		}
@@ -451,6 +482,10 @@ func (s *Service) Page(ctx context.Context, p sourceapi.Principal, scope profile
 			blocked(entry.Candidate, metadata(entry.Candidate.Metadata), snap, now) {
 			continue
 		}
+		if entry.Discovery != nil && (entry.Discovery.ValidUntilMs > 0 && entry.Discovery.ValidUntilMs <= now ||
+			entry.Discovery.ReviewAtMs > 0 && entry.Discovery.ReviewAtMs <= now) {
+			continue
+		}
 		if len(page.Items) == limit {
 			page.NextCursor = id + "." + strconv.Itoa(page.Items[limit-1].Rank)
 			break
@@ -529,7 +564,7 @@ func (s *Service) Impress(ctx context.Context, p sourceapi.Principal, scope prof
 	})
 }
 func (s *Service) Feedback(ctx context.Context, p sourceapi.Principal, scope profile.Scope, id string, rank int, kind string) error {
-	if !slices.Contains([]string{"", "click", "like", "dislike", "hide"}, kind) {
+	if !slices.Contains([]string{"", "click", "like", "dislike", "hide", "comment", "skip"}, kind) {
 		return bad("invalid_feedback", "unknown feedback kind")
 	}
 	run, err := s.ownedRun(ctx, p, scope, id)

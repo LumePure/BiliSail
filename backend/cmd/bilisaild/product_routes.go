@@ -16,6 +16,7 @@ import (
 )
 
 func registerProductRoutes(
+	ctx context.Context,
 	mux *http.ServeMux,
 	store *sqlite.Store,
 	authenticator sourceapi.Authenticator,
@@ -38,7 +39,7 @@ func registerProductRoutes(
 		}
 	}
 
-	service := recommendation.New(store, store, recommendation.Options{})
+	service := recommendation.New(store, store, recommendation.Options{Background: store})
 	for pattern, handler := range recommendationapi.Routes(service, authenticator) {
 		mux.Handle(pattern, handler)
 	}
@@ -46,7 +47,11 @@ func registerProductRoutes(
 	for pattern, handler := range aiService.AIHandlers(authenticator) {
 		mux.Handle(pattern, handler)
 	}
-	return registerLegacyExtensionBridge(mux, extensionOptions)
+	if err := registerLegacyExtensionBridge(mux, extensionOptions); err != nil {
+		return err
+	}
+	go service.RunBackground(ctx, principal)
+	return nil
 }
 
 func registerLegacyExtensionBridge(mux *http.ServeMux, options *extensionbridge.Options) error {

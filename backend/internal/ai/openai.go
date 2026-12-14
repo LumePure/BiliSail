@@ -36,9 +36,18 @@ type RoleConfig struct {
 }
 
 type RuntimeConfig struct {
-	Chat      RoleConfig `json:"chat"`
-	Embedding RoleConfig `json:"embedding"`
+	Chat      RoleConfig     `json:"chat"`
+	Embedding RoleConfig     `json:"embedding"`
+	Director  DirectorConfig `json:"director"`
 }
+
+type DirectorConfig struct {
+	Mode     string `json:"mode"`
+	Strategy string `json:"strategy"`
+}
+
+const defaultDirectorMode = "off"
+const defaultDirectorStrategy = "agent_jev"
 
 type RedactedRoleConfig struct {
 	Configured    bool   `json:"configured"`
@@ -51,6 +60,7 @@ type RedactedRoleConfig struct {
 type RedactedConfig struct {
 	Chat      RedactedRoleConfig `json:"chat"`
 	Embedding RedactedRoleConfig `json:"embedding"`
+	Director  DirectorConfig     `json:"director"`
 }
 
 type openAIClient struct {
@@ -101,6 +111,30 @@ func validateConfig(input RuntimeConfig) (RuntimeConfig, error) {
 		}
 		cfg.BaseURL = base
 	}
+	if input.Director.Mode == "" {
+		input.Director.Mode = defaultDirectorMode
+	}
+	if input.Director.Strategy == "" {
+		input.Director.Strategy = defaultDirectorStrategy
+	}
+	switch input.Director.Mode {
+	case "off", "shadow", "enforce":
+	default:
+		return RuntimeConfig{}, sourceapi.Error(400, "invalid_ai_config", "director mode must be off, shadow or enforce")
+	}
+	switch input.Director.Strategy {
+	case "agent_only", "agent_jev", "jev_recurrent":
+	default:
+		return RuntimeConfig{}, sourceapi.Error(400, "invalid_ai_config", "director strategy must be agent_only, agent_jev or jev_recurrent")
+	}
+	if input.Director.Mode != "off" {
+		if input.Director.Strategy != "agent_only" {
+			return RuntimeConfig{}, sourceapi.Error(400, "director_jev_required", "this director strategy requires a Jev provider")
+		}
+		if input.Chat.BaseURL == "" {
+			return RuntimeConfig{}, sourceapi.Error(400, "director_chat_required", "the recommendation director requires a chat model")
+		}
+	}
 	return input, nil
 }
 
@@ -111,7 +145,7 @@ func redactedConfig(config RuntimeConfig) RedactedConfig {
 			BaseURL:    cfg.BaseURL, Model: cfg.Model, KeyConfigured: cfg.APIKey != "", Dimensions: cfg.Dimensions,
 		}
 	}
-	return RedactedConfig{Chat: redact(config.Chat), Embedding: redact(config.Embedding)}
+	return RedactedConfig{Chat: redact(config.Chat), Embedding: redact(config.Embedding), Director: config.Director}
 }
 
 func validateBaseURL(raw string) (string, error) {
@@ -224,6 +258,10 @@ func (c *openAIClient) newRequest(ctx context.Context, endpoint string, body any
 }
 
 func (c *openAIClient) chat(ctx context.Context, messages []chatMessage, jsonMode bool) (string, error) {
+	return c.chatWithTokenBudget(ctx, messages, jsonMode, 0)
+}
+
+func (c *openAIClient) chatWithTokenBudget(ctx context.Context, messages []chatMessage, jsonMode bool, maxTokens int) (string, error) {
 	body := map[string]any{"model": c.config.Model, "messages": messages}
 	if jsonMode {
 		body["response_format"] = map[string]string{"type": "json_object"}
@@ -231,8 +269,13 @@ func (c *openAIClient) chat(ctx context.Context, messages []chatMessage, jsonMod
 		// bounded schema, so use its documented non-thinking mode.
 		if c.deepSeekOfficial {
 			body["thinking"] = map[string]string{"type": "disabled"}
-			body["max_tokens"] = 2048
+			if maxTokens == 0 {
+				maxTokens = 2048
+			}
 		}
+	}
+	if maxTokens > 0 {
+		body["max_tokens"] = maxTokens
 	}
 	request, err := c.newRequest(ctx, c.endpoint("chat/completions"), body)
 	if err != nil {

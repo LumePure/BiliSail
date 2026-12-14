@@ -25,6 +25,7 @@ type StartInput struct {
 	IdempotencyKey string    `json:"idempotencyKey,omitempty"`
 	Accounts       []Account `json:"accounts,omitempty"`
 	Mode           string    `json:"mode,omitempty"` // ranked (default), surprise
+	Discovery      bool      `json:"discovery,omitempty"`
 }
 type Run struct {
 	Replayed          bool               `json:"replayed,omitempty"`
@@ -32,6 +33,7 @@ type Run struct {
 	CreatedAtMs       int64              `json:"createdAtMs"`
 	Accounts          []Account          `json:"accounts"`
 	Mode              string             `json:"mode"`
+	Discovery         bool               `json:"discovery,omitempty"`
 	Count             int                `json:"count"`
 	DirectorMode      string             `json:"directorMode"`
 	DirectorStrategy  string             `json:"directorStrategy,omitempty"`
@@ -54,6 +56,9 @@ type Entry struct {
 	ImpressedAtMs int64               `json:"impressedAtMs,omitempty"`
 	OpenedAtMs    int64               `json:"openedAtMs,omitempty"`
 	Feedback      string              `json:"feedback,omitempty"`
+	Discovery     *DiscoveryMatch     `json:"discovery,omitempty"`
+	Expression    string              `json:"expression,omitempty"`
+	TopicLabel    string              `json:"topicLabel,omitempty"`
 }
 type Page struct {
 	Items      []Entry `json:"items"`
@@ -86,12 +91,20 @@ type Tx interface {
 	ChangeSaved(context.Context, profile.Scope, string, string, sourceapi.Candidate, SavedChange, int64) (SavedItem, error)
 	LibraryHistory(context.Context, profile.Scope, string, LibraryCursor, int64, int) ([]HistoryItem, error)
 	MarkOpen(context.Context, profile.Scope, string, int, int64) error
+	DiscoveryAssessments(context.Context, profile.Scope, string) (map[string]CachedDiscoveryAssessment, error)
+	SaveDiscoveryAssessments(context.Context, profile.Scope, string, map[string]CachedDiscoveryAssessment) error
+	LoadKeywordPlan(context.Context, profile.Scope) (KeywordPlanCache, bool, error)
+	SaveKeywordPlan(context.Context, profile.Scope, KeywordPlanCache) error
+	FeedbackLearning(context.Context, profile.Scope) (FeedbackLearningState, error)
+	SaveFeedbackLearning(context.Context, profile.Scope, FeedbackLearningState) error
+	EnqueueDiscoveryTask(context.Context, profile.Scope, sourceapi.TaskInput, int64) error
 }
 
 type Options struct {
-	Now       func() time.Time
-	Features  Features
-	Providers Providers
+	Now        func() time.Time
+	Features   Features
+	Providers  Providers
+	Background BackgroundRepository
 }
 
 type Features struct {
@@ -109,14 +122,18 @@ type Features struct {
 // Providers are supplied by the composition root. No provider discovery,
 // credentials or network transport are owned by the ranking service.
 type Providers struct {
-	Profile    ProfileModel
-	Probes     ProbeModel
-	Agent      Director
-	Jev        Director
-	Cover      Signals
-	Keyframes  Signals
-	Embeddings Signals
-	Danmaku    Signals
+	Profile     ProfileModel
+	Probes      ProbeModel
+	Agent       Director
+	Jev         Director
+	Cover       Signals
+	Keyframes   Signals
+	Embeddings  Signals
+	Danmaku     Signals
+	Discovery   DiscoveryModel
+	Keywords    KeywordPlanner
+	Expressions ExpressionModel
+	Learning    FeedbackModel
 }
 type ProfileModel interface {
 	Infer(context.Context, InferenceRequest) (Inference, error)

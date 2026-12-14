@@ -2,6 +2,10 @@
 
 BiliSail 自有源码采用 [GNU General Public License v3.0](LICENSE)（`GPL-3.0-only`）。本文件记录第三方组件与素材各自适用的许可及权利范围。
 
+Go 后端的 [候选评估提示词](backend/internal/ai/discovery_prompt.txt) 取自 OpenBiliClaw `61a2806` 的 `tests/golden/evaluation/sparse-system-v7.txt`。Copyright (c) 2026 OpenBiliClaw Contributors，适用随仓库保存的 [MIT 许可证](extension/LICENSE)。
+
+[关键词规划提示词](backend/internal/ai/keyword_prompt.txt)和[推荐文案提示词](backend/internal/ai/expression_prompt.txt)依据同一提交的 `runtime/keyword_planner.py`、`llm/prompts.py` 及推荐引擎改编，沿用上述版权声明与 MIT 许可证。
+
 Android 的杜比音轨使用 Google AndroidX Media3 ExoPlayer 1.9.2（Apache License 2.0）调用系统媒体组件。播放所需的杜比解码器由设备提供。[AndroidX Media3 源码和许可](https://github.com/androidx/media/tree/1.9.2)
 
 ## 2026-11-23 播放组件

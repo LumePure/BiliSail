@@ -37,6 +37,8 @@ type Service interface {
 	GenerateProbes(context.Context, sourceapi.Principal, profile.Scope) (profile.View, error)
 	GenerateProbesWithModel(context.Context, sourceapi.Principal, profile.Scope, bool) (profile.View, error)
 	Discovery(context.Context, sourceapi.Principal, profile.Scope) (rec.DiscoveryHints, error)
+	Pipeline(context.Context, sourceapi.Principal, profile.Scope) (rec.PipelineStatus, error)
+	Refresh(context.Context, sourceapi.Principal, profile.Scope) (rec.PipelineStatus, error)
 	ProbeAction(context.Context, sourceapi.Principal, profile.Scope, string, string) (profile.View, error)
 }
 
@@ -164,8 +166,17 @@ func Routes(s Service, auth sourceapi.Authenticator) map[string]http.Handler {
 	})
 	mountLibrary(route, s)
 	route("GET "+profilePath, 200, func(_ http.ResponseWriter, r request) (any, error) { return s.Profile(r.Context(), r.p, r.scope) })
-	route("GET "+profilePath+"/discovery", 200, func(_ http.ResponseWriter, r request) (any, error) {
+	routeWithBudget("GET "+profilePath+"/discovery", 200, 50*time.Second, func(_ http.ResponseWriter, r request) (any, error) {
 		return s.Discovery(r.Context(), r.p, r.scope)
+	})
+	route("GET "+profilePath+"/pipeline", 200, func(_ http.ResponseWriter, r request) (any, error) {
+		return s.Pipeline(r.Context(), r.p, r.scope)
+	})
+	routeWithBudget("POST "+profilePath+"/refresh", 200, rankingBudget, func(w http.ResponseWriter, r request) (any, error) {
+		if _, err := decode[struct{}](w, r); err != nil {
+			return nil, err
+		}
+		return s.Refresh(r.Context(), r.p, r.scope)
 	})
 	route("PATCH "+profilePath, 200, func(w http.ResponseWriter, r request) (any, error) {
 		edit, err := decode[profile.Edit](w, r)

@@ -23,6 +23,10 @@ String aiActionError(Object error) => switch (error) {
     '模型返回的结果格式不正确，请重试或换一个支持结构化输出的模型。',
   GoBackendApiException(code: 'ai_provider_failed' || 'provider_failed') =>
     '模型服务未完成请求。请到设置页测试连接。',
+  GoBackendApiException(code: 'director_chat_required') =>
+    '启用推荐导演前，请先填写聊天模型的 API 地址和模型名称。',
+  GoBackendApiException(code: 'director_jev_required') =>
+    '当前推荐导演策略需要 Jev 服务。',
   GoBackendApiException(
     code: 'ai_not_configured' ||
         'embedding_not_configured' ||

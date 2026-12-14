@@ -119,7 +119,7 @@ func run() error {
 			extensionOptions.CookieRequests = cookieImport.requests
 		}
 	}
-	if err := registerProductRoutes(mux, store, authenticator, principal, time.Now(), extensionOptions); err != nil {
+	if err := registerProductRoutes(serviceContext, mux, store, authenticator, principal, time.Now(), extensionOptions); err != nil {
 		return fmt.Errorf("register product routes: %w", err)
 	}
 	handler := extension.WithCORS(mux)

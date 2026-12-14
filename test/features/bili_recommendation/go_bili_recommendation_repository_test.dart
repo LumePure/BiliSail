@@ -88,7 +88,7 @@ void main() {
         ):
           response.statusCode = HttpStatus.ok;
           response.write(
-            '{"apiVersion":"v1","data":{"items":[{"rank":1,"candidate":{"candidateId":"bilibili:BV1xx411c7mD","platformItemId":"BV1xx411c7mD","kind":"video","visibility":"public","url":"https://www.bilibili.com/video/BV1xx411c7mD","title":"A useful video","metadata":{"authorName":"UP","durationMs":60000,"coverUrl":"https://i0.hdslb.com/bfs/archive/cover.jpg"}},"score":0.5,"reasons":[{"code":"fresh"}]}],"nextCursor":"1"}}',
+            '{"apiVersion":"v1","data":{"items":[{"rank":1,"candidate":{"candidateId":"bilibili:BV1xx411c7mD","platformItemId":"BV1xx411c7mD","kind":"video","visibility":"public","url":"https://www.bilibili.com/video/BV1xx411c7mD","title":"A useful video","metadata":{"authorName":"UP","durationMs":60000,"coverUrl":"https://i0.hdslb.com/bfs/archive/cover.jpg"}},"score":0.5,"reasons":[{"code":"fresh"}],"expression":"标题把木工接头的受力讲清楚，可以沿着你关心的结构继续看。","topicLabel":"木工里的结构"}],"nextCursor":"1"}}',
           );
         case (
           'POST',
@@ -108,7 +108,7 @@ void main() {
         ):
           response.statusCode = HttpStatus.ok;
           response.write(
-            '{"apiVersion":"v1","data":{"keywords":["纪录片"],"explore":["自然"],"relatedCandidateIds":["bilibili:BV1xx411c7mD"],"useRanking":true}}',
+            '{"apiVersion":"v1","data":{"keywords":["纪录片"],"explore":["自然"],"relatedCandidateIds":["bilibili:BV1xx411c7mD"],"useRanking":true,"poolAvailable":12}}',
           );
         case ('GET', '/api/v1/sources/bilibili/accounts/bilibili-42/profile'):
           response.statusCode = HttpStatus.ok;
@@ -168,7 +168,7 @@ void main() {
       );
       final result = await repository.createRun(
         account: account,
-        candidates: sourcePage.items,
+        candidates: [sourcePage.items.single.withDiscoveryStrategy('feed')],
         cancellation: RequestCancellation(),
         surprise: true,
       );
@@ -176,6 +176,13 @@ void main() {
       expect(result.items, hasLength(1));
       expect(result.items.single.video?.id.value, 'BV1xx411c7mD');
       expect(result.items.single.video?.author, 'UP');
+      expect(result.items.single.expression, '标题把木工接头的受力讲清楚，可以沿着你关心的结构继续看。');
+      expect(result.items.single.topicLabel, '木工里的结构');
+      expect(result.items.single.video?.recommendationReason, '木工里的结构');
+      expect(
+        result.items.single.withFeedback('like').expression,
+        result.items.single.expression,
+      );
       expect(calls.map((call) => call.$2), [
         '/api/v1/sources/bilibili/accounts/bilibili-42',
         '/api/v1/sources/bilibili/accounts/bilibili-42/candidates:batch',
@@ -183,11 +190,85 @@ void main() {
         '/api/v1/sources/bilibili/accounts/bilibili-42/recommendations/run-1',
       ]);
       expect(calls[1].$3?['items'], hasLength(1));
+      final candidate =
+          (calls[1].$3?['items'] as List<Object?>).single
+              as Map<String, Object?>;
+      expect(candidate['metadata'], containsPair('discoveryStrategy', 'feed'));
       expect(calls[1].$3?['idempotencyKey'], isNotEmpty);
       expect(calls[2].$3?['idempotencyKey'], isNotEmpty);
       expect(calls[2].$3?['mode'], 'surprise');
+      expect(calls[2].$3?['discovery'], isTrue);
     },
   );
+
+  test('rediscovery starts fresh candidate batches for a new run', () async {
+    final account = BiliSailAccount.fromVerifiedMid('42');
+    final adapter = BiliSailDataAdapter(
+      account: account,
+      feed: _FeedRepository(
+        const VideoSummary(
+          id: VideoId('BV1xx411c7mD'),
+          title: 'Shared candidate',
+          coverUrl: '',
+          author: 'UP',
+          duration: Duration(minutes: 1),
+        ),
+      ),
+      currentSessionScope: () => account.scope,
+    );
+    final page = await adapter.home(cancellation: RequestCancellation());
+    final candidate = page.items.single.withDiscoveryStrategy('feed');
+    final runKeys = ['first-run', 'first-run', 'second-run'].iterator;
+    repository = GoBiliRecommendationRepository(
+      client,
+      requestKey: () {
+        expect(runKeys.moveNext(), isTrue);
+        return runKeys.current;
+      },
+    );
+
+    for (var attempt = 0; attempt < 3; attempt++) {
+      await repository.createRun(
+        account: account,
+        candidates: List.filled(101, candidate),
+        cancellation: RequestCancellation(),
+      );
+    }
+
+    final batchKeys = calls
+        .where((call) => call.$2.endsWith('/candidates:batch'))
+        .map((call) => call.$3?['idempotencyKey'])
+        .toList();
+    expect(batchKeys, hasLength(6));
+    expect(batchKeys[0], isNot(batchKeys[1]));
+    expect(batchKeys.sublist(0, 2), batchKeys.sublist(2, 4));
+    expect(
+      batchKeys
+          .sublist(0, 2)
+          .toSet()
+          .intersection(batchKeys.sublist(4, 6).toSet()),
+      isEmpty,
+    );
+    expect(
+      calls
+          .where(
+            (call) => call.$1 == 'POST' && call.$2.endsWith('/recommendations'),
+          )
+          .map((call) => call.$3?['idempotencyKey']),
+      ['first-run', 'first-run', 'second-run'],
+    );
+  });
+
+  test('a prepared pool starts a run without uploading candidates', () async {
+    final page = await repository.createRun(
+      account: BiliSailAccount.fromVerifiedMid('42'),
+      candidates: const [],
+      cancellation: RequestCancellation(),
+    );
+    expect(page.items.single.expression, isNotEmpty);
+    expect(calls.map((call) => call.$1), ['POST', 'GET']);
+    expect(calls.first.$3?['discovery'], isTrue);
+  });
 
   test('discovery hints come from the verified account profile', () async {
     final hints = await repository.loadDiscoveryHints(
@@ -198,6 +279,7 @@ void main() {
     expect(hints.explore, ['自然']);
     expect(hints.relatedCandidateIds, ['bilibili:BV1xx411c7mD']);
     expect(hints.useRanking, isTrue);
+    expect(hints.poolAvailable, 12);
   });
 
   test('content library keeps its scoped cursor and displays an unknown native receipt', () async {
@@ -296,6 +378,14 @@ void main() {
       candidates: page.items,
       cancellation: RequestCancellation(),
     );
+    final candidateBatchKey = calls.last.$3?['idempotencyKey'];
+    await repository.ingestCandidates(
+      account: account,
+      candidates: page.items,
+      cancellation: RequestCancellation(),
+    );
+    expect(candidateBatchKey, isNotNull);
+    expect(calls.last.$3?['idempotencyKey'], candidateBatchKey);
     final event = BiliSailBehaviorEvent(
       platformEventId: 'history-BV1xx411c7mD-1800000000000',
       platformItemId: 'BV1xx411c7mD',

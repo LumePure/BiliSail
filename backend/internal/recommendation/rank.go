@@ -42,6 +42,7 @@ type contentMetadata struct {
 	TemporalScope         string   `json:"temporalScope"`
 	TemporalConfidence    float64  `json:"temporalConfidence"`
 	TemporalNextReviewMs  *int64   `json:"temporalNextReviewAtMs"`
+	DiscoveryStrategy     string   `json:"discoveryStrategy"`
 }
 
 func metadata(raw json.RawMessage) contentMetadata {
@@ -66,6 +67,7 @@ func metadata(raw json.RawMessage) contentMetadata {
 		{"validUntilMs", &m.ValidUntilMs}, {"temporalState", &m.TemporalState},
 		{"temporalClass", &m.TemporalClass}, {"temporalScope", &m.TemporalScope},
 		{"temporalConfidence", &m.TemporalConfidence}, {"temporalNextReviewAtMs", &m.TemporalNextReviewMs},
+		{"discoveryStrategy", &m.DiscoveryStrategy},
 	} {
 		if raw, ok := fields[field.key]; ok {
 			_ = json.Unmarshal(raw, field.dst)

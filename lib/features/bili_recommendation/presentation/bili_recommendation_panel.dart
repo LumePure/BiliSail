@@ -298,6 +298,14 @@ final class _BiliRecommendationPanelState
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   _recommendationCard(context, item, controller),
+                  if (item.expression.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 10, 4, 0),
+                      child: Text(
+                        item.expression,
+                        style: Theme.of(context).textTheme.bodyMedium,
+                      ),
+                    ),
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
                     child: Wrap(
@@ -802,7 +810,7 @@ final class _BiliRecommendationPanelState
               const SizedBox(height: 12),
               Text(message ?? '还没有一轮本机推荐'),
               const SizedBox(height: 8),
-              const Text('生成后会从当前 B 站推荐首屏取候选，只在本机排序。'),
+              const Text('优先读取后台已准备的内容，也可从搜索、热门和相关视频中补充。'),
               const SizedBox(height: 16),
               FilledButton.icon(
                 onPressed: () => onGenerate(),

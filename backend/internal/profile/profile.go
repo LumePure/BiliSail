@@ -127,6 +127,14 @@ type State struct {
 	ModelInterestsLocal bool               `json:",omitempty"`
 	Corrections         map[string]string
 	Probes              []Probe
+	FeedbackUpdates     []FeedbackUpdate `json:",omitempty"`
+}
+
+type FeedbackUpdate struct {
+	Layers         Edit
+	EvidenceIDs    map[string][]string
+	Interests      []InferredInterest
+	InterestsLocal bool
 }
 
 func (e Edit) Validate() error {
@@ -280,6 +288,7 @@ type topicEvidence struct {
 }
 
 func (s State) Project(evidence []Evidence, cursor, now int64) View {
+	s = s.withFeedback(evidence)
 	edit, modelEvidence := s.effectiveLayers(evidence)
 	v := View{SourceCursor: cursor, Preferences: Preferences{Exploration: 0.5},
 		Interests: []Topic{}, Awareness: []Awareness{}, Insights: []Insight{}, Probes: []Probe{}}

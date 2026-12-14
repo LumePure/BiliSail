@@ -26,6 +26,7 @@ final class _BiliAiSettingsSectionState
   final _embeddingModel = TextEditingController();
   final _embeddingKey = TextEditingController();
   final _embeddingDimensions = TextEditingController();
+  var _director = const BiliAiDirectorConfiguration();
   bool _clearChatKey = false;
   bool _clearEmbeddingKey = false;
   bool _initialized = false;
@@ -55,6 +56,7 @@ final class _BiliAiSettingsSectionState
     _embeddingModel.text = configuration.embedding.model;
     _embeddingDimensions.text =
         configuration.embedding.dimensions?.toString() ?? '';
+    _director = configuration.director;
     _initialized = true;
   }
 
@@ -107,6 +109,7 @@ final class _BiliAiSettingsSectionState
         BiliAiConfigurationDraft(
           chat: _chatDraft(),
           embedding: embedding,
+          director: _director,
           chatApiKey: _chatKey.text.isEmpty ? null : _chatKey.text,
           embeddingApiKey: _embeddingKey.text.isEmpty
               ? null
@@ -214,6 +217,7 @@ final class _BiliAiSettingsSectionState
     }
     final snapshot = settings.requireValue;
     _load(snapshot.configuration);
+    final theme = Theme.of(context);
     final chat = _roleSection(
       title: '聊天与推理',
       status: snapshot.status.chat,
@@ -244,7 +248,7 @@ final class _BiliAiSettingsSectionState
           spacing: 12,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Text('AI 模型', style: Theme.of(context).textTheme.titleMedium),
+            Text('AI 模型', style: theme.textTheme.titleMedium),
             TextButton(
               onPressed: _saving || _testingChat || _testingEmbedding
                   ? null
@@ -270,6 +274,55 @@ final class _BiliAiSettingsSectionState
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [chat, const Divider(height: 28), embedding],
                 ),
+        ),
+        const SizedBox(height: 20),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 360),
+            child: DropdownButtonFormField<BiliAiDirectorMode>(
+              initialValue: _director.mode,
+              isExpanded: true,
+              decoration: const InputDecoration(
+                labelText: '推荐导演',
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(
+                  value: BiliAiDirectorMode.off,
+                  child: Text('关闭'),
+                ),
+                DropdownMenuItem(
+                  value: BiliAiDirectorMode.shadow,
+                  child: Text('仅记录重排建议'),
+                ),
+                DropdownMenuItem(
+                  value: BiliAiDirectorMode.enforce,
+                  child: Text('应用重排'),
+                ),
+              ],
+              onChanged: _saving || _testingChat || _testingEmbedding
+                  ? null
+                  : (mode) {
+                      if (mode == null) return;
+                      setState(() {
+                        _director = mode == BiliAiDirectorMode.off
+                            ? const BiliAiDirectorConfiguration()
+                            : BiliAiDirectorConfiguration(
+                                mode: mode,
+                                strategy: 'agent_only',
+                              );
+                      });
+                    },
+            ),
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          '开启后使用聊天模型为已筛选内容建议顺序。',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
         ),
         const SizedBox(height: 8),
         Wrap(
@@ -311,7 +364,7 @@ final class _BiliAiSettingsSectionState
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
                   : const Icon(Icons.save_outlined),
-              label: const Text('保存两项配置'),
+              label: const Text('保存 AI 设置'),
             ),
           ],
         ),

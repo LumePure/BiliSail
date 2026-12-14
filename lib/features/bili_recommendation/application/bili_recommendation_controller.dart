@@ -176,12 +176,21 @@ final class BiliRecommendationController
       final (page, unavailable) = await _withCurrentAccount(account, (
         cancellation,
       ) async {
-        final adapter = ref.read(biliSailDataAdapterFactoryProvider)(account);
         final repository = ref.read(biliRecommendationRepositoryProvider);
         final hints = await repository.loadDiscoveryHints(
           account: account,
           cancellation: cancellation,
         );
+        if (hints.poolAvailable > 0) {
+          final ready = await repository.createRun(
+            account: account,
+            candidates: const [],
+            cancellation: cancellation,
+            surprise: surprise,
+          );
+          if (ready.items.isNotEmpty) return (ready, <String>[]);
+        }
+        final adapter = ref.read(biliSailDataAdapterFactoryProvider)(account);
         final (candidates, unavailable) = await _discover(
           adapter,
           hints,
@@ -233,51 +242,66 @@ final class BiliRecommendationController
     BiliDiscoveryHints hints,
     RequestCancellation cancellation,
   ) async {
-    final queries = {...hints.keywords.take(1), ...hints.explore.take(1)};
+    final keyword = hints.keywords.firstOrNull;
+    final exploration = hints.explore.firstOrNull;
     final related = hints.relatedCandidateIds
         .where((id) => id.startsWith('bilibili:'))
         .map((id) => VideoId(id.substring('bilibili:'.length)))
         .where((id) => id.isValid)
         .firstOrNull;
-    final reads = <(String, Future<BiliSailSourcePage> Function())>[
-      ('B 站推荐', () => adapter.home(cancellation: cancellation)),
-      ('热门', () => adapter.popular(cancellation: cancellation)),
+    final reads = <(String, String, Future<BiliSailSourcePage> Function())>[
+      ('B 站推荐', 'feed', () => adapter.home(cancellation: cancellation)),
+      ('热门', 'trending', () => adapter.popular(cancellation: cancellation)),
       if (hints.useRanking)
-        ('榜单', () => adapter.ranking(cancellation: cancellation)),
-      for (final query in queries)
+        ('榜单', 'trending', () => adapter.ranking(cancellation: cancellation)),
+      if (keyword != null)
         (
-          '「$query」搜索',
-          () => adapter.search(query: query, cancellation: cancellation),
+          '「$keyword」搜索',
+          'search',
+          () => adapter.search(query: keyword, cancellation: cancellation),
         ),
       if (related != null)
         (
           '相关视频',
+          'related_chain',
           () => adapter.related(video: related, cancellation: cancellation),
+        ),
+      // Ordinary discovery takes priority when the same video is also found
+      // through exploration.
+      if (exploration != null &&
+          exploration.trim().toLowerCase() != keyword?.trim().toLowerCase())
+        (
+          '「$exploration」搜索',
+          'explore',
+          () => adapter.search(query: exploration, cancellation: cancellation),
         ),
     ];
     final results = await Future.wait(
       reads.map((read) async {
-        final (label, load) = read;
+        final (label, strategy, load) = read;
         try {
-          return (label, await load());
+          return (label, strategy, await load());
         } on AppFailure catch (error) {
           if (error.kind == AppFailureKind.cancelled ||
               error.kind == AppFailureKind.authentication ||
               cancellation.isCancelled) {
             rethrow;
           }
-          return (label, null);
+          return (label, strategy, null);
         }
       }),
     );
     final items = <String, BiliSailSourceCandidate>{};
     final unavailable = <String>[];
-    for (final (label, page) in results) {
+    for (final (label, strategy, page) in results) {
       if (page == null) {
         unavailable.add(label);
       } else {
         for (final item in page.items.take(20)) {
-          items.putIfAbsent(item.platformItemId, () => item);
+          items.putIfAbsent(
+            item.platformItemId,
+            () => item.withDiscoveryStrategy(strategy),
+          );
         }
       }
     }

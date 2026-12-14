@@ -14,6 +14,8 @@ final class BiliRecommendationItem {
     required List<String> reasonCodes,
     required this.feedback,
     this.description,
+    this.expression = '',
+    this.topicLabel = '',
     this.video,
   }) : metadata = Map.unmodifiable(metadata),
        reasonCodes = List.unmodifiable(reasonCodes);
@@ -25,6 +27,8 @@ final class BiliRecommendationItem {
   final String title;
   final String url;
   final String? description;
+  final String expression;
+  final String topicLabel;
   final Map<String, Object?> metadata;
   final List<String> reasonCodes;
   final String feedback;
@@ -38,6 +42,8 @@ final class BiliRecommendationItem {
     title: title,
     url: url,
     description: description,
+    expression: expression,
+    topicLabel: topicLabel,
     metadata: metadata,
     reasonCodes: reasonCodes,
     feedback: value,
@@ -283,12 +289,14 @@ final class BiliDiscoveryHints {
     this.explore = const [],
     this.relatedCandidateIds = const [],
     this.useRanking = false,
+    this.poolAvailable = 0,
   });
 
   final List<String> keywords;
   final List<String> explore;
   final List<String> relatedCandidateIds;
   final bool useRanking;
+  final int poolAvailable;
 }
 
 abstract interface class BiliRecommendationRepository {

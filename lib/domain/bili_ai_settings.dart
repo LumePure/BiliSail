@@ -1,5 +1,17 @@
 enum BiliAiRole { chat, embedding }
 
+enum BiliAiDirectorMode { off, shadow, enforce }
+
+final class BiliAiDirectorConfiguration {
+  const BiliAiDirectorConfiguration({
+    this.mode = BiliAiDirectorMode.off,
+    this.strategy = 'agent_jev',
+  });
+
+  final BiliAiDirectorMode mode;
+  final String strategy;
+}
+
 final class BiliAiRoleConfiguration {
   const BiliAiRoleConfiguration({
     required this.configured,
@@ -17,10 +29,15 @@ final class BiliAiRoleConfiguration {
 }
 
 final class BiliAiConfiguration {
-  const BiliAiConfiguration({required this.chat, required this.embedding});
+  const BiliAiConfiguration({
+    required this.chat,
+    required this.embedding,
+    this.director = const BiliAiDirectorConfiguration(),
+  });
 
   final BiliAiRoleConfiguration chat;
   final BiliAiRoleConfiguration embedding;
+  final BiliAiDirectorConfiguration director;
 }
 
 final class BiliAiRoleStatus {
@@ -69,6 +86,7 @@ final class BiliAiConfigurationDraft {
   const BiliAiConfigurationDraft({
     required this.chat,
     required this.embedding,
+    this.director,
     this.chatApiKey,
     this.embeddingApiKey,
     this.clearChatApiKey = false,
@@ -77,6 +95,7 @@ final class BiliAiConfigurationDraft {
 
   final BiliAiRoleDraft chat;
   final BiliAiRoleDraft embedding;
+  final BiliAiDirectorConfiguration? director;
   final String? chatApiKey;
   final String? embeddingApiKey;
   final bool clearChatApiKey;

@@ -37,11 +37,16 @@ func (s *Server) enqueueTask(w http.ResponseWriter, r *http.Request, principal s
 func (s *Server) claimTask(w http.ResponseWriter, r *http.Request, principal sourceapi.Principal) error {
 	var input struct {
 		LeaseDurationMs int64 `json:"leaseDurationMs"`
+		DiscoveryOnly   bool  `json:"discoveryOnly,omitempty"`
 	}
 	if err := s.decodeJSON(w, r, &input); err != nil {
 		return err
 	}
-	lease, err := s.repository.ClaimTask(r.Context(), principal.ID, r.PathValue("source"),
+	claim := s.repository.ClaimTask
+	if input.DiscoveryOnly {
+		claim = s.repository.ClaimDiscoveryTask
+	}
+	lease, err := claim(r.Context(), principal.ID, r.PathValue("source"),
 		r.PathValue("account"), input.LeaseDurationMs, s.nowMs())
 	if err != nil {
 		return err

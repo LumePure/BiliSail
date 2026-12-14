@@ -386,10 +386,19 @@ func TestCookieApprovalIsRemovedWhenItsRuntimeStreamCloses(t *testing.T) {
 	if err := connection.Close(); err != nil {
 		t.Fatal(err)
 	}
-	response := doCookieRequest(t, server.Client(), http.MethodGet, server.URL+"/api/bilibili/cookie", testOrigin, token, requestID, nil)
-	response.Body.Close()
-	if response.StatusCode != http.StatusConflict {
-		t.Fatalf("closed stream cookie approval status = %d", response.StatusCode)
+	// Closing the client socket schedules the server's EOF read. Observe the
+	// resulting stream cleanup before asserting the approval was removed.
+	deadline := time.Now().Add(time.Second)
+	for {
+		response := doCookieRequest(t, server.Client(), http.MethodGet, server.URL+"/api/bilibili/cookie", testOrigin, token, requestID, nil)
+		response.Body.Close()
+		if response.StatusCode == http.StatusConflict {
+			break
+		}
+		if response.StatusCode != http.StatusNoContent || time.Now().After(deadline) {
+			t.Fatalf("closed stream cookie approval status = %d", response.StatusCode)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 

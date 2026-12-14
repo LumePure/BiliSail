@@ -138,6 +138,32 @@ func TestConfigRejectsRemoteHTTPAndRedirectOnProbe(t *testing.T) {
 	}
 }
 
+func TestChatConfigurationLeavesRecommendationDirectorOffByDefault(t *testing.T) {
+	var calls atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		http.Error(w, "the director must not be called by default", http.StatusBadRequest)
+	}))
+	defer provider.Close()
+	h := newRouteHarness(t, RoleConfig{})
+	addCandidates(t, h)
+	config := fmt.Sprintf(`{"chat":{"baseUrl":%q,"model":"chat"},"embedding":{}}`, provider.URL)
+	assertCall(t, h, http.MethodPut, "/api/v1/ai/config", config, http.StatusOK, "chat")
+	assertCall(t, h, http.MethodPost, accountPath+"/recommendations", `{"idempotencyKey":"director-default"}`, http.StatusCreated, `"directorMode":"off"`)
+	assertCall(t, h, http.MethodGet, "/api/v1/ai/config", "", http.StatusOK, `"director":{"mode":"off","strategy":"agent_jev"}`)
+	if calls.Load() != 0 {
+		t.Fatalf("configured chat made %d unexpected model calls", calls.Load())
+	}
+}
+
+func TestDirectorConfigurationRejectsMissingDependencies(t *testing.T) {
+	h := newRouteHarness(t, RoleConfig{})
+	const path = "/api/v1/ai/config"
+	assertCall(t, h, http.MethodPut, path, `{"director":{"mode":"enforce","strategy":"agent_only"}}`, http.StatusBadRequest, "requires a chat model")
+	assertCall(t, h, http.MethodPut, path, `{"chat":{"baseUrl":"http://localhost:11434/v1","model":"qwen"},"director":{"mode":"shadow"}}`, http.StatusBadRequest, "requires a Jev provider")
+	assertCall(t, h, http.MethodGet, path, "", http.StatusOK, `"director":{"mode":"off","strategy":"agent_jev"}`)
+}
+
 func TestSemanticSearchReturns202UntilEveryCandidateIsIndexed(t *testing.T) {
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/embeddings" {
@@ -418,9 +444,8 @@ func TestModelProfileProbesAndDirectorAreActuallyInvoked(t *testing.T) {
 	}, 20); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.service.SetConfig(t.Context(), RuntimeConfig{Chat: RoleConfig{BaseURL: provider.URL, Model: "chat"}}); err != nil {
-		t.Fatal(err)
-	}
+	config := fmt.Sprintf(`{"chat":{"baseUrl":%q,"model":"chat"},"director":{"mode":"enforce","strategy":"agent_only"}}`, provider.URL)
+	assertCall(t, h, http.MethodPut, "/api/v1/ai/config", config, http.StatusOK, `"director":{"mode":"enforce","strategy":"agent_only"}`)
 	assertCall(t, h, http.MethodPost, accountPath+"/profile/rebuild", `{"model":true}`, 200, "喜欢动手学习")
 	assertCall(t, h, http.MethodPost, accountPath+"/profile/probes:generate", `{"mode":"model"}`, 200, "probability")
 	run := assertCall(t, h, http.MethodPost, accountPath+"/recommendations", `{"idempotencyKey":"model-ranking"}`, 201, `"directorMode":"enforce"`)

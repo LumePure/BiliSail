@@ -45,7 +45,7 @@ func normalizeEvent(kind string, m contentMetadata) string {
 			return ""
 		case "dismiss":
 			return ""
-		case "", "like", "dislike", "comment":
+		case "", "like", "dislike", "comment", "skip":
 			return m.FeedbackType
 		default:
 			return ""
@@ -277,6 +277,8 @@ func (s *Service) Rebuild(ctx context.Context, p sourceapi.Principal, scope prof
 	if err := s.authorize(ctx, p, scope); err != nil {
 		return profile.View{}, err
 	}
+	unlock := s.lockFeedback(scope)
+	defer unlock()
 	config := s.config.Load()
 	if config.providers.Profile == nil {
 		return profile.View{}, unavailable("profile model")
@@ -307,16 +309,52 @@ func (s *Service) Rebuild(ctx context.Context, p sourceapi.Principal, scope prof
 	if err := validateInference(inference, active); err != nil {
 		return profile.View{}, err
 	}
-	return s.changeProfile(ctx, p, scope, func(current *accountSnapshot, _ int64) error {
-		if !sameEvidence(snapshot, current) {
+	var view profile.View
+	err = s.store.LearningTx(ctx, func(tx Tx) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		current, err := readSnapshot(ctx, tx, scope, now)
+		if err != nil {
+			return err
+		}
+		if !sameEvidence(snapshot, &current) || !sameModelState(snapshot.state, current.state) {
 			return conflict("profile_changed", "evidence changed during inference; retry rebuild")
+		}
+		if s.config.Load() != config {
+			return conflict("ai_config_changed", "AI configuration changed during inference; retry rebuild")
 		}
 		current.state.Inferred = inference.Layers
 		current.state.ModelEvidence = inference.EvidenceIDs
 		current.state.ModelInterests = inference.Interests
 		current.state.ModelInterestsLocal = inference.InterestsLocal
+		current.state.FeedbackUpdates = nil
+		if err := tx.SaveProfile(ctx, scope, current.state, current.cursor); err != nil {
+			return err
+		}
+		checkpoint, err := tx.FeedbackLearning(ctx, scope)
+		if err != nil {
+			return err
+		}
+		included := make(map[string]bool, len(active))
+		for _, e := range active {
+			included[e.ID] = true
+		}
+		through := latestEvidence(snapshot.evidence)
+		for _, e := range snapshot.evidence {
+			if e.LedgerID > checkpoint.Cursor && contentFeedback(e) && !included[e.ID] {
+				through = min(through, e.LedgerID-1)
+			}
+		}
+		checkpoint.Cursor = max(checkpoint.Cursor, through)
+		checkpoint.LastLearnedAtMs = now
+		if err := tx.SaveFeedbackLearning(ctx, scope, checkpoint); err != nil {
+			return err
+		}
+		view = current.state.Project(current.evidence, current.cursor, now)
 		return nil
 	})
+	return view, err
 }
 
 func sameEvidence(a accountSnapshot, b *accountSnapshot) bool {

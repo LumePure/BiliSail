@@ -77,6 +77,19 @@ final class BiliSailSourceCandidate {
   final int? favoritedAtMs;
   final Map<String, Object?> metadata;
 
+  BiliSailSourceCandidate withDiscoveryStrategy(String strategy) =>
+      BiliSailSourceCandidate._(
+        platformItemId: platformItemId,
+        kind: kind,
+        url: url,
+        title: title,
+        visibility: visibility,
+        description: description,
+        publishedAtMs: publishedAtMs,
+        favoritedAtMs: favoritedAtMs,
+        metadata: {...metadata, 'discoveryStrategy': strategy},
+      );
+
   Map<String, Object?> toCandidateInput() => {
     'platformItemId': platformItemId,
     'kind': kind,

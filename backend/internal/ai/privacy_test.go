@@ -180,7 +180,10 @@ func TestRemoteChatNeverReceivesLocalPrivateCandidatesOrPriorTurn(t *testing.T) 
 		chatPayload <- string(body)
 		completionFixture(w, "Remote public response")
 	}))
-	if _, err := h.service.SetConfig(t.Context(), RuntimeConfig{Chat: remote, Embedding: localRole}); err != nil {
+	if _, err := h.service.SetConfig(t.Context(), RuntimeConfig{
+		Chat: remote, Embedding: localRole,
+		Director: DirectorConfig{Mode: "enforce", Strategy: "agent_only"},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	followup, _ := json.Marshal(map[string]string{

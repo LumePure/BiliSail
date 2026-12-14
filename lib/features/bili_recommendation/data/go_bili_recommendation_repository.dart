@@ -35,6 +35,17 @@ final class GoBiliRecommendationRepository
     required BiliSailAccount account,
     required List<BiliSailSourceCandidate> candidates,
     required RequestCancellation cancellation,
+  }) => _ingestCandidates(
+    account: account,
+    candidates: candidates,
+    cancellation: cancellation,
+  );
+
+  Future<void> _ingestCandidates({
+    required BiliSailAccount account,
+    required List<BiliSailSourceCandidate> candidates,
+    required RequestCancellation cancellation,
+    String? discoveryRunKey,
   }) async {
     if (candidates.isEmpty) return;
     await ensureAccount(account: account, cancellation: cancellation);
@@ -43,13 +54,15 @@ final class GoBiliRecommendationRepository
     ];
     for (var start = 0; start < items.length; start += 100) {
       final batch = items.skip(start).take(100).toList(growable: false);
+      // A later discovery can restore public candidate data after an account
+      // history sync updated that video.
+      final batchKey = discoveryRunKey == null
+          ? _stableBatchKey('bilisail-candidates', batch)
+          : _stableBatchKey('bilisail-discovery', [discoveryRunKey, start]);
       await _client.request(
         'POST',
         '${_accountPath(account)}/candidates:batch',
-        body: {
-          'idempotencyKey': _stableBatchKey('bilisail-candidates', batch),
-          'items': batch,
-        },
+        body: {'idempotencyKey': batchKey, 'items': batch},
         cancellation: cancellation,
       );
     }
@@ -87,6 +100,7 @@ final class GoBiliRecommendationRepository
       'GET',
       '${_accountPath(account)}/profile/discovery',
       cancellation: cancellation,
+      responseTimeout: const Duration(seconds: 45),
     );
     return BiliDiscoveryHints(
       keywords: _stringList(hints['keywords'], 'discovery.keywords'),
@@ -96,6 +110,9 @@ final class GoBiliRecommendationRepository
         'discovery.relatedCandidateIds',
       ),
       useRanking: hints['useRanking'] == true,
+      poolAvailable: hints['poolAvailable'] == null
+          ? 0
+          : _integer(hints['poolAvailable'], 'discovery.poolAvailable'),
     );
   }
 
@@ -106,25 +123,21 @@ final class GoBiliRecommendationRepository
     required RequestCancellation cancellation,
     bool surprise = false,
   }) async {
-    if (candidates.isEmpty) {
-      throw const GoBackendApiException(
-        statusCode: 400,
-        code: 'no_candidates',
-        message: '当前 B 站推荐页没有可用于本地排序的视频',
-      );
-    }
     final accountPath = _accountPath(account);
-    await ingestCandidates(
+    final runKey = _requestKey();
+    await _ingestCandidates(
       account: account,
       candidates: candidates,
       cancellation: cancellation,
+      discoveryRunKey: runKey,
     );
     final run = await _client.request(
       'POST',
       '$accountPath/recommendations',
       body: {
         'mode': surprise ? 'surprise' : 'ranked',
-        'idempotencyKey': _requestKey(),
+        'discovery': true,
+        'idempotencyKey': runKey,
       },
       cancellation: cancellation,
       responseTimeout: const Duration(seconds: 105),
@@ -459,12 +472,26 @@ final class GoBiliRecommendationRepository
         message: '本机推荐服务返回了无效的推荐理由',
       );
     }
+    final expression = raw['expression'];
+    final topicLabel = raw['topicLabel'];
+    if ((expression != null && expression is! String) ||
+        (topicLabel != null && topicLabel is! String)) {
+      throw const GoBackendApiException(
+        statusCode: 502,
+        code: 'invalid_recommendation_expression',
+        message: '本机推荐服务返回了无效的推荐文案',
+      );
+    }
+    final expressionText = expression is String ? expression.trim() : '';
+    final topicText = topicLabel is String ? topicLabel.trim() : '';
     final video = kind == 'video'
         ? _readVideo(
             platformItemId,
             title,
             metadata,
-            reasonCodes.map(_reasonLabel).join(' · '),
+            topicText.isNotEmpty
+                ? topicText
+                : reasonCodes.map(_reasonLabel).join(' · '),
           )
         : null;
     final description = candidate['description'];
@@ -480,6 +507,8 @@ final class GoBiliRecommendationRepository
       title: title,
       url: url,
       description: description is String ? description : null,
+      expression: expressionText,
+      topicLabel: topicText,
       metadata: metadata,
       reasonCodes: reasonCodes,
       feedback: feedback is String ? feedback : '',

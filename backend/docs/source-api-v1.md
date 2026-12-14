@@ -38,7 +38,7 @@
 | 方法与路径 | 请求与响应 `data` |
 | --- | --- |
 | `POST A/tasks` | `task` 样本。新任务返回 `202 {task,replayed:false}`，相同请求返回 `200 {task,replayed:true}` |
-| `POST A/tasks:claim` | `claim` 样本。返回 `{task, attempt, attemptId, leaseToken, leaseExpiresAtMs}`；无任务为 `200 {task:null}` |
+| `POST A/tasks:claim` | `claim` 样本。返回 `{task, attempt, attemptId, leaseToken, leaseExpiresAtMs}`；无任务为 `200 {task:null}`。可选 `discoveryOnly:true` 仅领取后台发现的 search 任务，省略时按原队列领取。 |
 | `POST A/tasks/{taskId}/renew` | `leaseDurationMs` 与且仅且一个租约身份：当前 v1 尝试的 `leaseToken`，或账号绑定扩展尝试的 `attemptId`。返回 `{taskId,attempt,leaseExpiresAtMs}` |
 | `GET A/tasks/{taskId}` | 返回任务、`attempts`、`maxAttempts`、`availableAtMs`、创建、更新时间及适用的 `result` / `error` |
 | `POST A/tasks/{taskId}/result` | `outcome` 样本加上当前 `leaseToken`；返回 `{taskId,status,attempt,nextRetryAtMs?,replayed}` |

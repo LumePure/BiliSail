@@ -32,7 +32,7 @@ func TestRegisteredProductRoutesRunBilibiliCandidatesThroughRecommendations(t *t
 		t.Fatal(err)
 	}
 	mux := httpapi.NewHandler(store, authenticator, httpapi.Options{Version: "test"})
-	if err := registerProductRoutes(mux, store, authenticator, principal, time.UnixMilli(1_800_000_000_000), nil); err != nil {
+	if err := registerProductRoutes(t.Context(), mux, store, authenticator, principal, time.UnixMilli(1_800_000_000_000), nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -100,7 +100,7 @@ func TestPairedExtensionIngestsEventsWithoutCookieHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := httpapi.NewHandler(store, authenticator, httpapi.Options{Version: "test"})
-	if err := registerProductRoutes(mux, store, authenticator, principal, time.UnixMilli(1_800_000_000_000), &extensionbridge.Options{
+	if err := registerProductRoutes(t.Context(), mux, store, authenticator, principal, time.UnixMilli(1_800_000_000_000), &extensionbridge.Options{
 		Pairing: pairing, Repository: store, Origin: origin,
 	}); err != nil {
 		t.Fatal(err)

@@ -16,6 +16,7 @@ type Repository interface {
 	ListEvents(ctx context.Context, principalID, sourceID, accountID string, afterID int64, limit int) (EventPage, error)
 	EnqueueTask(ctx context.Context, principalID, sourceID, accountID string, input TaskInput, nowMs int64) (Task, bool, error)
 	ClaimTask(ctx context.Context, principalID, sourceID, accountID string, leaseDurationMs, nowMs int64) (*TaskLease, error)
+	ClaimDiscoveryTask(ctx context.Context, principalID, sourceID, accountID string, leaseDurationMs, nowMs int64) (*TaskLease, error)
 	ClaimExtensionTask(ctx context.Context, principalID, sourceID, accountID, taskType string, leaseDurationMs, nowMs int64) (*TaskLease, error)
 	ClaimExtensionTaskForSession(ctx context.Context, principalID, sourceID, accountID, taskType string, leaseDurationMs, sessionEpoch, nowMs int64) (*TaskLease, error)
 	RenewTaskLease(ctx context.Context, principalID, sourceID, accountID, taskID string, input TaskLeaseRenewalInput, nowMs int64) (TaskLeaseRenewal, error)

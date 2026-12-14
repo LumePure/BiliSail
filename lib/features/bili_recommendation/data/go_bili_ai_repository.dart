@@ -431,6 +431,7 @@ final class GoBiliAiRepository
           model: value.embedding.model,
           dimensions: value.embedding.dimensions,
         ),
+        director: value.director,
       );
 
   BiliAiConfigurationDraft _mergeCredentials(
@@ -439,6 +440,7 @@ final class GoBiliAiRepository
   ) => BiliAiConfigurationDraft(
     chat: update.chat,
     embedding: update.embedding,
+    director: update.director ?? previous.director,
     chatApiKey: update.chat.baseUrl.trim().isEmpty
         ? null
         : update.chatApiKey ??
@@ -477,6 +479,7 @@ final class GoBiliAiRepository
         model: _string(embedding['model']) ?? '',
         dimensions: _nullableInteger(embedding['dimensions']),
       ),
+      director: _readDirectorConfiguration(data['director']),
       chatApiKey: _string(chat['apiKey']) ?? '',
       embeddingApiKey: _string(embedding['apiKey']) ?? '',
     );
@@ -484,11 +487,7 @@ final class GoBiliAiRepository
 
   Map<String, Object?> _storedBody(BiliAiConfigurationDraft draft) => {
     'version': _configVersion,
-    'chat': {..._roleDraftBody(draft.chat), 'apiKey': draft.chatApiKey ?? ''},
-    'embedding': {
-      ..._roleDraftBody(draft.embedding),
-      'apiKey': draft.embeddingApiKey ?? '',
-    },
+    ..._configurationBody(draft),
   };
 
   Map<String, Object?> _configurationBody(BiliAiConfigurationDraft draft) => {
@@ -497,6 +496,8 @@ final class GoBiliAiRepository
       ..._roleDraftBody(draft.embedding),
       'apiKey': draft.embeddingApiKey ?? '',
     },
+    if (draft.director case final director?)
+      'director': {'mode': director.mode.name, 'strategy': director.strategy},
   };
 
   Map<String, Object?> _roleDraftBody(BiliAiRoleDraft draft) => {
@@ -522,7 +523,21 @@ final class GoBiliAiRepository
         keyConfigured: _boolean(embedding['keyConfigured']),
         dimensions: _nullableInteger(embedding['dimensions']),
       ),
+      director: _readDirectorConfiguration(data['director']),
     );
+  }
+
+  BiliAiDirectorConfiguration _readDirectorConfiguration(Object? value) {
+    if (value == null) return const BiliAiDirectorConfiguration();
+    final data = _objectMap(value, '推荐导演配置');
+    final mode = switch (data['mode']) {
+      'off' => BiliAiDirectorMode.off,
+      'shadow' => BiliAiDirectorMode.shadow,
+      'enforce' => BiliAiDirectorMode.enforce,
+      _ => throw const FormatException('invalid AI director mode'),
+    };
+    final strategy = _requiredString(data['strategy'], 'director.strategy');
+    return BiliAiDirectorConfiguration(mode: mode, strategy: strategy);
   }
 
   BiliAiStatus _readStatus(Map<String, Object?> data) {

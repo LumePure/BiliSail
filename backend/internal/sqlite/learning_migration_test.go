@@ -46,7 +46,7 @@ func TestLearningMigrationUpgradesV1AndKeepsSourceRecords(t *testing.T) {
 	}
 	defer store.Close()
 	var version int
-	if err := store.db.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version); err != nil || version != 9 {
+	if err := store.db.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version); err != nil || version != 13 {
 		t.Fatalf("version=%d err=%v", version, err)
 	}
 	acct, err := store.GetAccount(ctx, "owner", "demo", "reader")

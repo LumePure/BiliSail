@@ -61,7 +61,11 @@ func NewService(store *sqlite.Store, recommend *rec.Service, now func() time.Tim
 	if now == nil {
 		now = time.Now
 	}
-	return &Service{store: store, recommend: recommend, now: now, jobs: make(map[string]context.CancelFunc), streams: make(map[string]*chatStreamState)}
+	return &Service{
+		store: store, recommend: recommend, now: now,
+		config: RuntimeConfig{Director: DirectorConfig{Mode: defaultDirectorMode, Strategy: defaultDirectorStrategy}},
+		jobs:   make(map[string]context.CancelFunc), streams: make(map[string]*chatStreamState),
+	}
 }
 
 func (s *Service) Config() RedactedConfig {
@@ -136,16 +140,17 @@ func (s *Service) TestConfig(ctx context.Context, role string, config RoleConfig
 func (s *Service) updateRecommendationProvidersLocked() {
 	features := s.recommend.Features()
 	providers := rec.Providers{}
-	if s.config.Chat.BaseURL != "" && s.config.Chat.Model != "" {
-		features.ChatConfigured = true
-		features.DirectorMode = "enforce"
-		features.DirectorStrategy = "agent_only"
+	features.DirectorMode = s.config.Director.Mode
+	features.DirectorStrategy = s.config.Director.Strategy
+	features.ChatConfigured = s.config.Chat.BaseURL != "" && s.config.Chat.Model != ""
+	if features.ChatConfigured {
 		providers.Profile = &profileProvider{service: s}
 		providers.Probes = &probeProvider{service: s}
 		providers.Agent = &directorProvider{service: s, config: s.config.Chat}
-	} else {
-		features.ChatConfigured = false
-		features.DirectorMode = "off"
+		providers.Discovery = &discoveryProvider{config: s.config.Chat}
+		providers.Keywords = &keywordProvider{config: s.config.Chat}
+		providers.Expressions = &expressionProvider{config: s.config.Chat}
+		providers.Learning = &feedbackLearningProvider{service: s}
 	}
 	if s.config.Embedding.BaseURL != "" && s.config.Embedding.Model != "" {
 		features.EmbeddingConfigured = true
