@@ -686,3 +686,15 @@ Flutter 3.50.0 的 Windows x64 Profile 对照使用 RTX 4070 Ti SUPER、165 Hz �
 macOS Runner 在 [Info.plist](../macos/Runner/Info.plist) 中将 `FLTEnableImpeller` 设为布尔值 `false`，主窗口和独立播放窗口共用 Skia（Metal）。Debug、Profile 和 Release 均使用这份配置。重新构建后，从动态打开视频和恢复播放窗口尺寸的行为仍需在 Mac 上复测。
 
 Linux 按用户选择同样使用 Skia。[GTK Runner](../linux/runner/my_application.cc) 在创建 Flutter 视图前调用 `fl_dart_project_set_enable_impeller(project, FALSE)`。AppImage 和 Flatpak 均使用此 Runner。
+
+## D101：OpenBiliClaw 保留行为与契约，哔帆承载产品界面
+
+**决定（2026-12-08）** 以 OpenBiliClaw `61a2806` 为行为基线，使用 Go 实现通用 AI 后端与首发 B 站能力。沿用原工作流的 A1–A10。把行为与产品 scope 冻结在 Comet 中，把实现、证据和交付状态分别绑定到实际候选。
+
+**后端边界** Go 管理调度、来源隔离、候选评估与内容池、推荐、画像与进化、模型路由、Agent、审批、实验室和持久化。通过版本化协议与 Flutter、扩展交换状态。涉及候选的领域模型可表达已采集、已评估、已准入、推荐文案就绪及排除原因。保存任务、反馈、游标与证据，支持撤销和重启恢复。B 站先走通该协议，X、小红书、Linux.do、V2EX、GitHub 后续逐站适配。
+
+**客户端边界** Flutter 以哔帆「晴湾」体系呈现完整能力。沿用 B 站媒体路径、账号、互动、内容管理和导航组件。精简评审优先合并重复入口、压低高级设置的默认显眼程度，并通过响应式布局改善发现、画像和对话。独立桌面与移动 Web 及其分发入口按原 Shape 移出，扩展的构建资产、执行器及原有 TypeScript／JavaScript 协议保留。
+
+**取舍** 规则简化曾导致画像把分区等同兴趣，候选评估和反馈学习的效果也发生偏差。完整移植采用逐条行为对照，Go 内部仍可利用类型、并发与事务简化实现。首期只适配 B 站以控制外部验证范围。原有播放和客户端协议边界继续适用。免费模型和 Jev 等外部能力分别核对授权与发行依赖。
+
+**验收与后果** 固定基线、脱敏输入、时钟和模型回包覆盖确定性行为，再用相同模型做实测。验证先走后端，再走 Flutter Debug／DevTools，最后直接运行预览版完成同一候选的联合验收。可测试的实现和正式验收都对应 A1–A10。开发步骤、界面变更和候选缺口分别记录在[开发流程](development/openbiliclaw-go-parity.md)、[界面审查](ui-redesign/openbiliclaw-native-workspace-review.md)和[移植复盘](validation/openbiliclaw-go-parity-review.md)。

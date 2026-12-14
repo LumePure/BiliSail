@@ -1,0 +1,17 @@
+schema: comet.native.children.v2
+children:
+  - name: go-runtime-and-source-api
+    depends_on: []
+    covers: [A1, A9]
+  - name: bilibili-and-extension
+    depends_on: [go-runtime-and-source-api]
+    covers: [A2, A6]
+  - name: recommendation-and-learning
+    depends_on: [go-runtime-and-source-api]
+    covers: [A3, A4]
+  - name: agent-models-and-operations
+    depends_on: [bilibili-and-extension, recommendation-and-learning]
+    covers: [A5, A7, A8]
+  - name: bilisail-client-and-integration
+    depends_on: [agent-models-and-operations]
+    covers: [A10]

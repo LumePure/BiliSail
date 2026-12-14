@@ -95,6 +95,9 @@
 | [杜比全景声播放方案](dolby-atmos-playback.md) | Windows、Android 首期及 Linux、iOS、macOS 路线，片源与设备验收条件 |
 | [个人媒体 fork 统一维护](validation/media-kit-personal-fork-2026-11-07.md) | 官方基线、八个固定 Git 包、libmpv 源码／资产、平台修复和验证边界 |
 | [整体架构](architecture.md) | 产品范围、技术栈、模块依赖、目录、状态管理、存储和平台适配 |
+| [OpenBiliClaw Go 移植](development/openbiliclaw-go-parity.md) | Comet 恢复、子任务顺序与行为对照验收 |
+| [OpenBiliClaw 移植复盘](validation/openbiliclaw-go-parity-review.md) | A1–A10 当前证据与差距 |
+| [哔帆界面精简审查](ui-redesign/openbiliclaw-native-workspace-review.md) | 重复入口、原生布局和关键交互的验收建议 |
 | [设置页日志压缩导出](validation/log-export-2026-11-06.md) | 核心与播放日志、脱敏和容量限制、各平台默认保存位置及验证边界 |
 | [项目宣传视频脚本](marketing/promotional-video-script.md) | 2026-11-28《今天看什么？》，60 秒功能快剪、横竖屏实录与平台布局预览、原创配乐及剪辑工程 |
 | [推荐流设置](recommendation-settings-design.md) | PiliPlus 11 项对应、查询级过滤与刷新保留、性能约束及验证 |
