@@ -8689,33 +8689,35 @@
       <!-- General -->
       <div class="settings-section">
         <h3><span class="section-icon">&#x2699;&#xFE0F;</span> 通用</h3>
-        <div class="settings-field">
-          <label for="cfgBackendScheme">后端协议</label>
-          <select id="cfgBackendScheme">
-            <option value="http">HTTP（仅本机 / 局域网）</option>
-            <option value="https">HTTPS</option>
-          </select>
-        </div>
-        <div class="settings-field">
-          <label for="cfgBackendHost">后端地址</label>
-          <input id="cfgBackendHost" type="text" placeholder="127.0.0.1">
-          <p class="settings-hint">
-            默认 127.0.0.1（本机）。局域网或远程地址保存时会请求该地址的精确访问权限；公网地址必须使用 HTTPS。
-          </p>
-        </div>
-        <div class="settings-field">
-          <label for="cfgBackendPort">后端端口</label>
-          <input id="cfgBackendPort" type="number" min="1" max="65535" step="1" placeholder="8420">
-          <p class="settings-hint">
-            默认 8420。修改后需用 <code>openbiliclaw start --port &lt;同一端口&gt;</code> 启动后端。
-          </p>
+        <div id="cfgBiliSailManagedEndpointFields">
+          <div class="settings-field">
+            <label for="cfgBackendScheme">后端协议</label>
+            <select id="cfgBackendScheme">
+              <option value="http">HTTP（仅本机 / 局域网）</option>
+              <option value="https">HTTPS</option>
+            </select>
+          </div>
+          <div class="settings-field">
+            <label for="cfgBackendHost">后端地址</label>
+            <input id="cfgBackendHost" type="text" placeholder="127.0.0.1">
+            <p class="settings-hint">
+              默认 127.0.0.1（本机）。局域网或远程地址保存时会请求该地址的精确访问权限；公网地址必须使用 HTTPS。
+            </p>
+          </div>
+          <div class="settings-field">
+            <label for="cfgBackendPort">后端端口</label>
+            <input id="cfgBackendPort" type="number" min="1" max="65535" step="1" placeholder="8420">
+            <p class="settings-hint">
+              默认 8420。修改后需用 <code>openbiliclaw start --port &lt;同一端口&gt;</code> 启动后端。
+            </p>
+          </div>
         </div>
         <div class="settings-field" id="extLoginField">
           <label for="cfgExtDeviceKey">设备访问密钥</label>
           <p class="settings-hint" id="cfgExtLoginStatus">检测认证状态…</p>
           <input id="cfgExtDeviceKey" type="password" placeholder="obc_ext_…" autocomplete="off" data-settings-ignore-dirty>
           <button id="cfgExtLoginBtn" type="button" class="settings-inline-btn">配对</button>
-          <p class="settings-hint">在后端运行 <code>openbiliclaw ext-key generate</code> 获取；密钥只保存在本扩展中。</p>
+          <p class="settings-hint" id="cfgExtPairingHint">在后端运行 <code>openbiliclaw ext-key generate</code> 获取；密钥只保存在本扩展中。</p>
         </div>
         <div class="settings-field" id="authControlField">
           <label>局域网访问密码</label>

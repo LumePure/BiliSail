@@ -1355,6 +1355,15 @@ test("scheduler auto-update controls stay grouped with version controls", () => 
   assert.doesNotMatch(popupHtml.slice(idle, speculationInterval), /cfgAutoUpdate/);
 });
 
+test("BiliSail desktop extension hides manual backend and key entry", () => {
+  const popupHtml = readFileSync(resolve("popup", "popup.html"), "utf8");
+  const popupJs = readFileSync(resolve("popup", "popup.js"), "utf8");
+  assert.match(popupHtml, /id="cfgBiliSailManagedEndpointFields"/);
+  assert.match(popupHtml, /id="cfgExtPairingHint"/);
+  assert.match(popupJs, /isBiliSailDesktopExtension\(\)[\s\S]*cfgBiliSailManagedEndpointFields/);
+  assert.match(popupJs, /首次使用时请在哔帆的/);
+});
+
 test("saving only the backend endpoint rechecks pairing without a config write", async () => {
   const source = readFileSync(resolve("popup", "popup.js"), "utf8");
   const saveHandler =

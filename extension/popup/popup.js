@@ -9261,6 +9261,11 @@ function bindSettings() {
   const backendSchemeInput = document.getElementById("cfgBackendScheme");
   const backendHostInput = document.getElementById("cfgBackendHost");
   const backendPortInput = document.getElementById("cfgBackendPort");
+  if (isBiliSailDesktopExtension()) {
+    document.getElementById("cfgBiliSailManagedEndpointFields")?.setAttribute("hidden", "");
+    const pairingHint = document.getElementById("cfgExtPairingHint");
+    if (pairingHint) pairingHint.textContent = "本机哔帆桌面端管理扩展连接；首次使用时请在哔帆的“哔帆推荐”中批准浏览器请求。";
+  }
   const bannerOffline = document.getElementById("cfgBannerOffline");
   const bannerDegraded = document.getElementById("cfgBannerDegraded");
   const bannerNoCache = document.getElementById("cfgBannerNoCache");
