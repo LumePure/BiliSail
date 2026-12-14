@@ -116,8 +116,18 @@ func normalizeEvent(kind string, m contentMetadata) string {
 			}
 		}
 	case "feedback":
-		if m.FeedbackType == "retraction" && slices.Contains([]string{"like", "favorite", "follow"}, m.RetractedAction) {
-			return "retract." + m.RetractedAction
+		switch m.FeedbackType {
+		case "retraction":
+			if slices.Contains([]string{"like", "favorite", "follow"}, m.RetractedAction) {
+				return "retract." + m.RetractedAction
+			}
+			return ""
+		case "dismiss":
+			return ""
+		case "", "like", "dislike", "comment":
+			return m.FeedbackType
+		default:
+			return ""
 		}
 	case "retraction":
 		if slices.Contains([]string{"like", "favorite", "follow"}, m.RetractedAction) {

@@ -169,6 +169,43 @@ func TestNormalizedInteractionLearnsAndRetractionCancelsPriorLike(t *testing.T) 
 	}
 }
 
+func TestContentFeedbackEventUsesUpstreamFeedbackMetadata(t *testing.T) {
+	f := newFixture(t)
+	f.item(a, "item", "craft", 0, "")
+	_, err := f.db.UpsertCapabilities(f.ctx, "owner", a.Source, sourceapi.Capabilities{
+		SourceVersion: "test", CandidateTypes: []string{"video"}, EventTypes: []string{"feedback"},
+	}, f.now.UnixMilli())
+	must(t, err)
+	add := func(id, metadata string) {
+		t.Helper()
+		_, err := f.db.IngestEvents(f.ctx, a.Principal, a.Source, a.Account, sourceapi.EventBatch{
+			IdempotencyKey: id,
+			Items: []sourceapi.EventInput{{
+				PlatformEventID: id, CandidateID: "demo:item", EventType: "feedback",
+				OccurredAtMs: f.now.UnixMilli(), Metadata: json.RawMessage(metadata),
+			}},
+		}, f.now.UnixMilli())
+		must(t, err)
+	}
+	add("legacy-like", `{"feedback_type":"like"}`)
+	view, err := f.svc.Profile(f.ctx, principal, a)
+	must(t, err)
+	if len(view.Interests) != 1 || view.Interests[0].Polarity != "prefer" || view.Interests[0].Count != 1 {
+		t.Fatalf("upstream like feedback was not projected: %+v", view.Interests)
+	}
+	add("legacy-dismiss", `{"feedback_type":"dismiss"}`)
+	view, err = f.svc.Profile(f.ctx, principal, a)
+	must(t, err)
+	if len(view.Interests) != 1 || view.Interests[0].Count != 1 {
+		t.Fatalf("soft dismissal changed the long-term profile: %+v", view.Interests)
+	}
+	add("legacy-retraction", `{"feedback_type":"retraction","retracted_action":"like"}`)
+	view, err = f.svc.Profile(f.ctx, principal, a)
+	must(t, err)
+	if len(view.Interests) != 0 {
+		t.Fatalf("upstream feedback retraction kept its old profile influence: %+v", view.Interests)
+	}
+}
 func TestDiscoveryHintsRespectCorrectionAndExplorationOptOut(t *testing.T) {
 	f := newFixture(t)
 	f.item(a, "seen", "woodwork", 0, "")
